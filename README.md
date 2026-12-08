@@ -59,3 +59,33 @@ print(len(selection.weight_payload()), selection.audit(cohorts))
 ```
 
 预算统计可达 Dense 指令的 INT8 和 INT16 权重码字节，激活仍使用 INT8，缩放和偏置单独核算。手动编译时 `weight_bits={("main", 0): 16}` 指定节点和输出通道。按分组误差及输出饱和率排序，`selected.passed` 表示各组是否同时达标。`audit` 在固定计划上复核新数据，不重新搜索布局。
+
+### 多全连接专家与整窗容量分配
+
+残差图的单条 `main` 分支可扩展为多个全连接专家。调用方在整个推理窗口上提供 `N × E` 的门控整数码矩阵和每个专家的窗口容量；分配器为每条输入选择两个不同专家的有序编号对，在每专家席位不超配的约束下最大化入选席位门控码之和，并列时取输入顺序上有序对序列字典序最小者。分配在整窗上一次性求解，`batch_size` 只切分独立的逐行执行循环，不改变分配或输出。
+
+```python
+from int8lattice import (calibrate_experts, compile_experts,
+                          predict_expert_window)
+from int8lattice.fixtures import (expert_bank, expert_gate_codes,
+                                   expert_calibration_capacities,
+                                   expert_window_rows, expert_window_capacities,
+                                   representative_rows)
+
+bank = expert_bank()                       # 3 个 FC 专家 + 共享 skip
+cal_rows = representative_rows()
+cal_gates = expert_gate_codes(cal_rows)    # N_cal x 3 门控整数码
+calibration = calibrate_experts(
+    bank, cal_rows, cal_gates, expert_calibration_capacities())
+artifact = compile_experts(bank, calibration)   # 各专家独立激活/权重量化参数
+
+rows = expert_window_rows()
+gates = expert_gate_codes(rows)            # 生产中由门控量化产出
+result = predict_expert_window(
+    artifact, rows, gates, expert_window_capacities(), batch_size=2)
+print(result.assignment.pairs)              # 每行的有序专家编号对
+print(result.codes)                         # 融合后的 INT8 整数码矩阵
+print(result.expert_computations)           # 可行时恒为 2 * N
+```
+
+输出码按规格融合得到：先执行两个被选专家的整数 Dense 并解码为实值，取均值后加上共享跳连分支的实值，再用输出量化参数走现有 `quantize` 的并列远离零舍入与 `[-128, 127]` 饱和（仅一次融合舍入）。校准用同一分配规则把校准行分给专家，各专家激活范围只来自其所分行的浮点参考值；任一专家没有分到校准行时 `calibrate_experts`/`publish_experts` 拒绝发布制品。窗口无合法分配时抛出 `ExpertAllocationError` 拒绝整窗，错误与 `ExpertMeter` 中的专家计算计量均为零。`python3 -B -m scripts.verify experts` 运行有界工作流检查，`python3 -B -m unittest discover -s tests` 运行完整规格测试。

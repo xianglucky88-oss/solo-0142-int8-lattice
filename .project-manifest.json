@@ -84,6 +84,16 @@
         "int8lattice/cohorts.py",
         "int8lattice/precision_search.py"
       ]
+    },
+    {
+      "id": "experts",
+      "responsibility": "多全连接专家窗口容量分配、同门控规则校准发布与实值均值融合推理",
+      "paths": [
+        "int8lattice/expert_routing.py",
+        "int8lattice/experts.py",
+        "int8lattice/routing.py",
+        "int8lattice/moe.py"
+      ]
     }
   ],
   "workflows": [
@@ -261,6 +271,27 @@
       "success": "超限返回清晰错误，无部分选择",
       "failure": "重名数据群拒绝",
       "verification": "python3 -B -m scripts.verify search"
+    },
+    {
+      "id": "experts",
+      "name": "多专家窗口容量分配与实值均值融合",
+      "entry": "predict_expert_window",
+      "module_ids": [
+        "experts",
+        "routing",
+        "arithmetic",
+        "operators",
+        "calibration",
+        "runtime"
+      ],
+      "steps": [
+        "对整个推理窗口按门控整数码求解受容量约束的双专家分配",
+        "用同一分配规则划分校准行并确定各专家激活范围后发布制品",
+        "两路专家实值均值加跳连，经单次舍入与饱和得到整数码"
+      ],
+      "success": "分配取得门控码和最大且并列字典序最小，每条输入计量两次专家计算，输出等于规定融合整数码",
+      "failure": "无可行分配拒绝整窗且专家计量为零；专家缺少校准行不得发布制品",
+      "verification": "python3 -B -m scripts.verify experts"
     }
   ],
   "complexity": {
@@ -274,7 +305,8 @@
       "混合精度实际整数降级",
       "按数据群做精度排序",
       "部署计划固定后复核",
-      "搜索规模与数据群去重"
+      "搜索规模与数据群去重",
+      "多专家窗口容量分配、同门控校准与实值均值融合"
     ]
   }
 }
