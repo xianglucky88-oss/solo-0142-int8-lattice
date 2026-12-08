@@ -156,9 +156,67 @@ def search_limit():
     return {'unbounded_search_rejected': True, 'duplicate_cohort_rejected': True}
 
 
+def supervised_finetune():
+    from int8lattice import finetune
+    from int8lattice.packed import DensePlan
+    from int8lattice.rounding import round_real
+
+    graph, rows, plan = ready()
+    dataset = [((0.5, -0.3), (0.4, 0.33)), ((-0.4, 0.6), (-0.2, 0.05)),
+               ((0.8, -0.3), (0.55, 0.2)), ((1.5, 1.0), (0.75, 0.9))]
+    result = finetune(plan, dataset, learning_rate=0.05, steps=12)
+    losses = [step.loss for step in result.steps]
+    assert len(losses) == 12 and losses[-1] < losses[0]
+    assert abs(losses[0] - 0.05155738562091501) < 1e-12
+    assert abs(losses[5] - 0.04240071510957322) < 1e-12
+    assert abs(losses[-1] - 0.0350964159938485) < 1e-12
+    # activation parameters, per-channel weight scales and biases stay frozen
+    assert result.plan.input_params == plan.input_params
+    for before, after in zip(plan.instructions, result.plan.instructions):
+        assert after.kernel.output == before.kernel.output
+        if isinstance(before.kernel, DensePlan):
+            assert [c.scale for c in after.kernel.channels] == [c.scale for c in before.kernel.channels]
+            assert after.kernel.bias == before.kernel.bias
+    # the final integer artifact matches the last update and runs through predict
+    last = result.steps[-1]
+    for instruction in result.plan.instructions:
+        kernel = instruction.kernel
+        if isinstance(kernel, DensePlan):
+            assert tuple(tuple(channel.values) for channel in kernel.channels) == last.codes[instruction.name]
+    assert predict(result.plan, (0.5, -0.3)).output.values == (52, 43)
+    # every published step: codes are the frozen-scale quantization of the real weights
+    gentle = finetune(plan, dataset, learning_rate=0.005, steps=6)
+
+    def rescaled(step):
+        derived = {}
+        for instruction in plan.instructions:
+            kernel = instruction.kernel
+            if isinstance(kernel, DensePlan):
+                derived[instruction.name] = tuple(
+                    tuple(max(-127, min(127, round_real(weight / channel.scale))) for weight in row)
+                    for row, channel in zip(step.weights[instruction.name], kernel.channels))
+        return derived
+
+    assert all(rescaled(step) == step.codes for step in gentle.steps)
+    # identical-code plateaus still align step by step in the real-weight trajectory
+    plateaus = [(a, b) for a, b in zip(gentle.steps, gentle.steps[1:])
+                if any(a.codes[name] == b.codes[name] for name in a.codes)]
+    assert plateaus and all(a.weights != b.weights for a, b in plateaus)
+    with TestCase().assertRaises(ValueError):
+        finetune(plan, [], learning_rate=0.05, steps=3)
+    with TestCase().assertRaises(ValueError):
+        finetune(plan, dataset, learning_rate=-0.05, steps=3)
+    with TestCase().assertRaises(ValueError):
+        finetune(plan, dataset, learning_rate=0.05, steps=0)
+    return {'initial_loss': losses[0], 'final_loss': losses[-1],
+            'final_codes': {name: [list(row) for row in codes] for name, codes in last.codes.items()},
+            'integer_output': list(predict(result.plan, (0.5, -0.3)).output.values),
+            'plateau_steps_aligned': len(plateaus), 'rejected_configurations': 3}
+
+
 WORKFLOWS = {'calibrate': calibration, 'compile': compile_plan, 'execute': execute, 'compare': comparison, 'saturate': saturate}
 WORKFLOWS.update(budget=deployment_budget, lowering=precision_lowering, ranking=cohort_ranking,
-                 drift=frozen_drift, search=search_limit)
+                 drift=frozen_drift, search=search_limit, finetune=supervised_finetune)
 
 
 def verification_report(workflow):

@@ -12,3 +12,7 @@ from .cohorts import Cohort, CohortResult
 from .precision_search import SelectedPrecision, select_precision
 
 __all__ += ['Cohort', 'CohortResult', 'SelectedPrecision', 'select_precision']
+
+from .finetune import FineTuneStep, FineTuning, finetune
+
+__all__ += ['FineTuneStep', 'FineTuning', 'finetune']

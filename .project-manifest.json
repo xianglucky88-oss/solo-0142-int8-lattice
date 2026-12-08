@@ -84,6 +84,13 @@
         "int8lattice/cohorts.py",
         "int8lattice/precision_search.py"
       ]
+    },
+    {
+      "id": "finetune",
+      "responsibility": "冻结量化参数下的实值权重微调、直通梯度轨迹及最终整数制品",
+      "paths": [
+        "int8lattice/finetune.py"
+      ]
     }
   ],
   "workflows": [
@@ -261,6 +268,24 @@
       "success": "超限返回清晰错误，无部分选择",
       "failure": "重名数据群拒绝",
       "verification": "python3 -B -m scripts.verify search"
+    },
+    {
+      "id": "finetune",
+      "name": "冻结尺度下的直通梯度微调",
+      "entry": "finetune",
+      "module_ids": [
+        "finetune",
+        "operators",
+        "arithmetic",
+        "runtime"
+      ],
+      "steps": [
+        "通过 finetune 提交监督样本、学习率和步数",
+        "逐步公布半平方误差并产出可预测的整数制品"
+      ],
+      "success": "逐步公布半平方误差并产出可预测的整数制品",
+      "failure": "空训练集、非法学习率或步数拒绝",
+      "verification": "python3 -B -m scripts.verify finetune"
     }
   ],
   "complexity": {
@@ -274,7 +299,8 @@
       "混合精度实际整数降级",
       "按数据群做精度排序",
       "部署计划固定后复核",
-      "搜索规模与数据群去重"
+      "搜索规模与数据群去重",
+      "冻结尺度下的直通梯度微调"
     ]
   }
 }
