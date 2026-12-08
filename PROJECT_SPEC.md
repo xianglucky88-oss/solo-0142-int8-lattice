@@ -51,3 +51,13 @@
 - `select_precision` 执行按数据群做精度排序。在预算内优先选全群通过的布局。边界为单群退化会改变排序。
 - `SelectedPrecision.audit` 执行部署计划固定后复核。输出阶跃变化而版型和权重载荷保持一致。边界为漂移可使原布局越过门槛。
 - `select_precision` 执行搜索规模与数据群去重。超限返回清晰错误，无部分选择。边界为重名数据群拒绝。
+
+## 可续查部署选择、评估额度与最优证明
+
+- 入口 `select_deployment(graph, calibration, cohorts, *, byte_budget, upgrade_channels=None, evaluation_quota=None, max_layouts=None, state=None)`；会话句柄 `DeploymentSearch` 提供 `run(quota=None)`、`step()`、`checkpoint()/pause()`、`restore(state, ...)`，模块级 `resume_deployment(state, ...)` 恢复检查点。`select_precision` 传入 `evaluation_quota/upgrade_channels/state` 时委托同一引擎；不带新参数时原全量排序与候选上限报错行为不变。
+- 可升档通道显式为 `(节点名, 输出通道号)` 元组集合，缺省为所有可达 Dense 输出通道。基线为全部权重按 INT8 码的实际字节；基线超过 `byte_budget` 拒绝。升档通道每通道增加 `len(该行权重)` 字节（INT8 一码一字节，INT16 一码两字节）。
+- 布局宇宙按 `(实际载荷字节升序, 升档通道标识元组字典序)` 稳定排序；搜索按该规范顺序评估前缀。一次完整评估指在同一完整整数布局上编译并测量全部分组的全部样本。
+- 结论三态：首个全部分组（最大误差与饱和率门槛）通过的规范序布局为 `proven_optimal`，其前所有布局均已完整评估并否决；全部预算内布局评估完仍无达标为 `proven_no_solution`；额度耗尽而前缀未证完为 `undecided`。结果暴露 `.status/.selected/.candidates/.evaluations/.evaluations_used/.state/.plan/.weight_payload()/.audit()/.resume()`，并兼容旧 `SelectedPrecision` 的 `.alternatives`。
+- 检查点为 JSON 可序列化字典，含版本、SHA-256 身份指纹、预算、升档通道、完整布局顺序、已完成布局的分组聚合与逐节点样本证据及选中项。恢复时重算指纹并比对图（节点/算子/权重/偏置）、校准量化参数与范围、分组名/门槛/样本、预算与升档集合；不一致抛 `ValueError`。已完整评估布局按布局标识缓存，续跑只对未评估布局计数，`run(0)` 不产生新评估。
+- 证据包含每个 cohort、样本、节点的参考浮点向量、整数量化实数值、码、逐元素绝对误差、最大/平均误差与饱和计数；`check_layout_evidence` 可由节点与样本记录重算分组结果。导出载荷由 `encode_weights(plan)` 生成，长度等于布局载荷且不超过预算。
+- 规模验收夹具 `int8lattice/deployment_fixtures.py`：双 Dense 支路（各 6 个输出通道、输入宽 2）经 ReLU 与 Add 形成独立坐标贡献和跨支路抵消；预算 30 字节内 299 种布局、12 个可升档通道；`evaluation_quota=16` 时在 12 次完整评估内交付 `proven_optimal`（最优为单通道 `("branch_b", 4)`，26 字节）。`python3 -B -m scripts.verify deployment` 与 `python3 -B tests/test_deployment_resume.py` 断言该行为及暂停恢复、身份拒绝、三态与证据核对。

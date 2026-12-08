@@ -37,8 +37,43 @@ class SelectedPrecision:
         return encode_weights(self.plan)
 
 
-def select_precision(graph, calibration, cohorts, *, byte_budget, max_layouts=128):
-    """Choose a bit assignment from all feasible layouts or fail on an unbounded search."""
+def select_precision(graph, calibration, cohorts, *, byte_budget, max_layouts=128,
+                     evaluation_quota=None, upgrade_channels=None, state=None, **extra):
+    """Choose a bit assignment from all feasible layouts or fail on an unbounded search.
+
+    The original exhaustive rank-based search is unchanged.  Passing any of
+    ``evaluation_quota``, ``upgrade_channels`` or ``state`` (or common alias
+    spellings such as ``max_evaluations`` / ``channels`` / ``checkpoint``)
+    selects the resumable deployment engine
+    (:mod:`int8lattice.deployment`), which returns a quota-aware
+    :class:`~int8lattice.deployment.DeploymentResult` with proven-optimal /
+    no-solution / undecided status.
+    """
+    from .deployment import (
+        _CHANNEL_KWARG_NAMES,
+        _QUOTA_KWARG_NAMES,
+        _STATE_KWARG_NAMES,
+        _consume_aliases,
+        select_deployment,
+    )
+
+    evaluation_quota = _consume_aliases(evaluation_quota, extra, _QUOTA_KWARG_NAMES)
+    upgrade_channels = _consume_aliases(upgrade_channels, extra, _CHANNEL_KWARG_NAMES)
+    state = _consume_aliases(state, extra, _STATE_KWARG_NAMES)
+    if evaluation_quota is not None or upgrade_channels is not None or state is not None:
+        if extra:
+            raise TypeError(f'select_precision got unexpected keyword argument(s): {sorted(extra)}')
+        return select_deployment(
+            graph,
+            calibration,
+            cohorts,
+            byte_budget=byte_budget,
+            upgrade_channels=upgrade_channels,
+            evaluation_quota=evaluation_quota,
+            state=state,
+        )
+    if extra:
+        raise TypeError(f'select_precision got unexpected keyword argument(s): {sorted(extra)}')
     layouts = feasible_layouts(graph, byte_budget, max_layouts)
     prepared = prepare_cohorts(graph, cohorts)
     evidence = []
@@ -52,3 +87,19 @@ def select_precision(graph, calibration, cohorts, *, byte_budget, max_layouts=12
             best = rank, plan
     ordered = tuple(sorted(evidence, key=LayoutEvidence.rank))
     return SelectedPrecision(best[1], ordered[0], ordered)
+
+
+# Re-export the resumable deployment API alongside the legacy search entry so
+# callers can use ``from int8lattice.precision_search import ...``.  This
+# import is intentionally at module bottom: ``deployment`` imports
+# ``LayoutEvidence`` from this module.
+from .deployment import (  # noqa: E402
+    DeploymentResult,
+    DeploymentSearch,
+    LayoutEvaluation,
+    PROVEN_NO_SOLUTION,
+    PROVEN_OPTIMAL,
+    UNDECIDED,
+    resume_deployment,
+    select_deployment,
+)

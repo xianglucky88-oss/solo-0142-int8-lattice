@@ -156,9 +156,165 @@ def search_limit():
     return {'unbounded_search_rejected': True, 'duplicate_cohort_rejected': True}
 
 
+def deployment_resume():
+    from int8lattice import (
+        Cohort,
+        DeploymentSearch,
+        resume_deployment,
+        select_deployment,
+        select_precision,
+        state_from_json,
+        state_to_json,
+    )
+    from int8lattice.deployment import (
+        PROVEN_NO_SOLUTION,
+        PROVEN_OPTIMAL,
+        UNDECIDED,
+        canonical_layouts,
+    )
+    from int8lattice.deployment_fixtures import (
+        SCALED_BYTE_BUDGET,
+        SCALED_EVALUATION_QUOTA,
+        SCALED_EVALUATION_ROWS,
+        SCALED_MAX_ERROR,
+        SCALED_OPTIMAL_PAYLOAD,
+        SCALED_OPTIMAL_PROMOTED,
+        scaled_deployment_scenario,
+    )
+    from int8lattice.precision_layout import dense_sizes
+
+    graph, calibration, cohorts, budget, quota = scaled_deployment_scenario()
+    channel_count = len(dense_sizes(graph))
+    layout_count = len(canonical_layouts(graph, budget))
+    assert channel_count >= 12 and layout_count >= 100 and quota == 16
+
+    # 1) One quota-16 leg must deliver the certified optimum.
+    headline = select_deployment(graph, calibration, cohorts,
+                                  byte_budget=budget, evaluation_quota=quota)
+    assert headline.status == PROVEN_OPTIMAL, headline.status
+    assert headline.evaluations_used <= quota
+    assert headline.selected.layout.promoted == SCALED_OPTIMAL_PROMOTED
+    assert headline.selected.layout.payload_bytes == SCALED_OPTIMAL_PAYLOAD <= budget
+    payload = headline.weight_payload()
+    assert len(payload) == headline.selected.layout.payload_bytes <= budget
+    evidence = headline.evidence_check()
+    assert evidence['consistent']
+    assert evidence['sample_records'] == len(SCALED_EVALUATION_ROWS)
+    for cohort_report in evidence['cohorts']:
+        assert cohort_report['matches_stored']
+
+    # 2) Pause after four evaluations, cross a zero-quota leg, resume; cached
+    #    layouts are never evaluated (or counted) again.
+    session = DeploymentSearch(graph, calibration, cohorts,
+                               byte_budget=budget, evaluation_quota=quota)
+    first_leg = session.run(4)
+    assert first_leg.status == UNDECIDED and first_leg.evaluations_used == 4
+    checkpoint = state_from_json(state_to_json(first_leg.state))
+    zero_leg = resume_deployment(checkpoint, graph, calibration, cohorts,
+                                 evaluation_quota=0)
+    assert zero_leg.status == UNDECIDED
+    assert zero_leg.evaluations_used == 4 and zero_leg.leg_evaluations == 0
+    continued = resume_deployment(zero_leg.state, graph, calibration, cohorts,
+                                  evaluation_quota=quota)
+    assert continued.status == PROVEN_OPTIMAL
+    assert continued.selected.layout.promoted == SCALED_OPTIMAL_PROMOTED
+    assert continued.evaluations_used == headline.evaluations_used == 12
+    completed_keys = [json.dumps(item['layout'], sort_keys=True)
+                      for item in continued.state['completed']]
+    assert len(completed_keys) == len(set(completed_keys))
+
+    # 3) Resume is refused when graph, quantization parameters or samples change.
+    tampered = []
+    other_graph = residual_graph()
+    with TestCase().assertRaises(ValueError):
+        resume_deployment(checkpoint, other_graph, calibration, cohorts)
+    tampered.append('graph')
+    shifted_calibration = calibrate(graph, SCALED_EVALUATION_ROWS + ((9.0, -9.0),))
+    with TestCase().assertRaises(ValueError):
+        resume_deployment(checkpoint, graph, shifted_calibration, cohorts)
+    tampered.append('quantization')
+    changed_cohorts = (Cohort('deploy', SCALED_EVALUATION_ROWS[:-1] + ((0.0, 0.0),),
+                              SCALED_MAX_ERROR),)
+    with TestCase().assertRaises(ValueError):
+        resume_deployment(checkpoint, graph, calibration, changed_cohorts)
+    tampered.append('samples')
+    forged = dict(checkpoint)
+    forged['fingerprint'] = '0' * 64
+    with TestCase().assertRaises(ValueError):
+        resume_deployment(forged, graph, calibration, cohorts)
+    tampered.append('fingerprint')
+
+    # 4) Quota exhaustion is an explicit undecided verdict; exhausting the
+    #    universe with an impossible gate yields proven_no_solution.
+    impossible = (Cohort('impossible', SCALED_EVALUATION_ROWS, max_error=1e-9),)
+    no_solution_session = DeploymentSearch(graph, calibration, impossible,
+                                           byte_budget=budget, evaluation_quota=16)
+    bounded = no_solution_session.run()
+    assert bounded.status == UNDECIDED and bounded.evaluations_used == 16
+    exhausted = no_solution_session.run(10 ** 6)
+    assert exhausted.status == PROVEN_NO_SOLUTION
+    assert exhausted.evaluations_used == layout_count
+
+    # 5) The extended legacy entry point shares the resumable engine while the
+    #    original exhaustive behaviour and its candidate-cap error stay intact.
+    small_graph, small_calibration, small_cohorts = precision_fixture()
+    legacy_resume = select_precision(small_graph, small_calibration, small_cohorts,
+                                     byte_budget=12, evaluation_quota=16)
+    assert legacy_resume.status == PROVEN_OPTIMAL
+    assert legacy_resume.selected.layout.promoted == (('main', 0),)
+    assert legacy_resume.evaluations_used == 2
+
+    return {
+        'scenario': {
+            'topology': 'two Dense branches with ReLU and cross-branch Add cancellation',
+            'upgradeable_channels': channel_count,
+            'byte_budget': budget,
+            'budget_feasible_layouts': layout_count,
+            'complete_evaluation_quota': quota,
+        },
+        'headline': {
+            'status': headline.status,
+            'evaluations_used': headline.evaluations_used,
+            'quota_remaining': quota - headline.evaluations_used,
+            'selected_promoted': [[node, index] for node, index
+                                  in headline.selected.layout.promoted],
+            'payload_bytes': len(payload),
+            'budget_limit': budget,
+            'evidence_consistent': evidence['consistent'],
+            'evidence_nodes': evidence['nodes'],
+            'node_sample_records': evidence['sample_records'],
+            'cohort_gates': [
+                {'name': item.name, 'maximum_error': item.maximum_error,
+                 'saturation_rate': item.saturation_rate, 'passed': item.passed}
+                for item in headline.selected.cohorts
+            ],
+        },
+        'pause_resume': {
+            'first_leg_evaluations': first_leg.evaluations_used,
+            'zero_quota_leg_new_evaluations': zero_leg.leg_evaluations,
+            'resumed_status': continued.status,
+            'total_unique_evaluations': continued.evaluations_used,
+            'cached_layouts_not_repeated': True,
+        },
+        'resume_identity_rejections': tampered,
+        'tri_state': {
+            'quota16_status': bounded.status,
+            'quota16_evaluations': bounded.evaluations_used,
+            'exhausted_status': exhausted.status,
+            'exhausted_evaluations': exhausted.evaluations_used,
+        },
+        'legacy_entry': {
+            'status': legacy_resume.status,
+            'selected_promoted': [[node, index] for node, index
+                                  in legacy_resume.selected.layout.promoted],
+            'evaluations_used': legacy_resume.evaluations_used,
+        },
+    }
+
+
 WORKFLOWS = {'calibrate': calibration, 'compile': compile_plan, 'execute': execute, 'compare': comparison, 'saturate': saturate}
 WORKFLOWS.update(budget=deployment_budget, lowering=precision_lowering, ranking=cohort_ranking,
-                 drift=frozen_drift, search=search_limit)
+                 drift=frozen_drift, search=search_limit, deployment=deployment_resume)
 
 
 def verification_report(workflow):

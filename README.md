@@ -59,3 +59,40 @@ print(len(selection.weight_payload()), selection.audit(cohorts))
 ```
 
 预算统计可达 Dense 指令的 INT8 和 INT16 权重码字节，激活仍使用 INT8，缩放和偏置单独核算。手动编译时 `weight_bits={("main", 0): 16}` 指定节点和输出通道。按分组误差及输出饱和率排序，`selected.passed` 表示各组是否同时达标。`audit` 在固定计划上复核新数据，不重新搜索布局。
+
+### 可续查部署选择、评估额度与最优证明
+
+当预算内布局数超过旧的候选上限时，一次性枚举会抛错且拿不到候选或续查状态。`int8lattice.deployment` 在同一套整数执行与 cohort 门槛之上提供额度受限、可暂停恢复的部署搜索：
+
+```python
+from int8lattice import select_deployment, DeploymentSearch, resume_deployment
+from int8lattice.deployment_fixtures import scaled_deployment_scenario
+
+graph, calibration, cohorts, budget, quota = scaled_deployment_scenario()
+result = select_deployment(graph, calibration, cohorts,
+                           byte_budget=budget, evaluation_quota=quota)
+print(result.status)            # proven_optimal / proven_no_solution / undecided
+print(result.selected.layout)  # (payload_bytes, promoted channel ids)
+print(result.evaluations_used, len(result.weight_payload()))
+print(result.evidence_check()["consistent"])
+
+session = DeploymentSearch(graph, calibration, cohorts, byte_budget=budget)
+part = session.run(4)           # 额度用尽后 status=undecided
+state = part.state              # JSON 可序列化检查点（含逐节点样本证据）
+again = resume_deployment(state, graph, calibration, cohorts, evaluation_quota=16)
+```
+
+- **排序与候选**：达标布局按实际导出权重载荷字节升序；字节并列按升档通道标识 `(节点名, 输出通道)` 字典序稳定排序。候选必须是同一个完整整数布局，且同时满足全部分组的最大误差与饱和率门槛。
+- **三态结论**：按规范顺序评估前缀，首个全群达标布局即 `proven_optimal`——所有更优排名布局均已完整评估并否决，无需枚举后缀；全部预算内布局评估完仍无达标为 `proven_no_solution`；额度耗尽且证明未完成时为 `undecided`，已评估候选与证据仍可交付。
+- **暂停与恢复**：检查点可 JSON 序列化；恢复时已完整评估的布局走缓存，不重复编译/测量、不消耗额度；`run(0)` 是跨零额度的空续跑。检查点指纹绑定图结构、校准量化参数、分组样本、字节预算与可升档通道集合，任一改变（图、量化参数或样本变化）恢复时抛 `ValueError`。
+- **可复核证据**：每次完整评估保留逐 cohort、逐样本、逐节点的参考值/整数实数值/码、逐元素误差、最大平均误差与饱和计数；`check_layout_evidence` 可由节点与样本记录重算分组结果。`result.weight_payload()` 即实际导出权重字节，长度等于布局载荷且不超过预算。
+- **规模场景**：`deployment_fixtures.scaled_deployment_scenario()` 给出两条独立输出贡献、在 Add 处跨支路抵消的部署图：12 个可升档通道、预算内 299 种布局；在 16 次完整评估额度内以 12 次评估交付 `proven_optimal`（最优为单通道 `("branch_b", 4)`，26 字节）。
+
+验证与行为测试：
+
+```bash
+python3 -B -m scripts.verify deployment   # 结构化 JSON 证据
+python3 -B tests/test_deployment_resume.py  # 17 项契约测试（无需 pytest）
+```
+
+`select_precision(..., evaluation_quota=16)`、`select_precision(..., upgrade_channels=...)` 或 `select_precision(..., state=...)` 也会进入同一可续查引擎，返回对象同时保留 `.plan/.selected/.alternatives/.audit()/.weight_payload()` 旧接口与 `.status/.state/.candidates/.evaluations_used/.resume()` 新接口；不带新参数时原全量排序与候选上限报错行为不变。

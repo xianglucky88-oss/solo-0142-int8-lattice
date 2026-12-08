@@ -84,6 +84,15 @@
         "int8lattice/cohorts.py",
         "int8lattice/precision_search.py"
       ]
+    },
+    {
+      "id": "deployment",
+      "responsibility": "可续查部署选择、完整评估额度、三态最优证明与节点样本证据",
+      "paths": [
+        "int8lattice/deployment.py",
+        "int8lattice/deployment_search.py",
+        "int8lattice/deployment_fixtures.py"
+      ]
     }
   ],
   "workflows": [
@@ -261,6 +270,27 @@
       "success": "超限返回清晰错误，无部分选择",
       "failure": "重名数据群拒绝",
       "verification": "python3 -B -m scripts.verify search"
+    },
+    {
+      "id": "deployment",
+      "name": "可续查部署选择与额度内最优证明",
+      "entry": "select_deployment",
+      "module_ids": [
+        "deployment",
+        "precision",
+        "graph",
+        "runtime",
+        "reference"
+      ],
+      "steps": [
+        "按可升档通道、权重字节预算、分组误差与饱和门槛枚举完整整数布局",
+        "以完整评估额度按载荷升序前缀评估并输出候选与节点样本证据",
+        "零额度暂停、检查点恢复且已评估布局不重复消耗额度，身份变化拒绝恢复",
+        "十二通道、百种预算内布局、十六次额度内交付已证最优"
+      ],
+      "success": "状态区分已证最优、已证无解与额度用尽未决；候选在同一完整布局下满足全部分组门槛且导出载荷符合预算",
+      "failure": "图、量化参数或样本变化时拒绝恢复；低于全 INT8 预算拒绝",
+      "verification": "python3 -B -m scripts.verify deployment"
     }
   ],
   "complexity": {
@@ -274,7 +304,9 @@
       "混合精度实际整数降级",
       "按数据群做精度排序",
       "部署计划固定后复核",
-      "搜索规模与数据群去重"
+      "搜索规模与数据群去重",
+      "可续查额度前缀搜索与最优证明",
+      "检查点身份指纹与节点样本可复核证据"
     ]
   }
 }
