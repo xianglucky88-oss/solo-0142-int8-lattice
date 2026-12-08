@@ -1,4 +1,5 @@
-from .lowering import lower
+from .conv import Conv1D
+from .lowering import lower, lower_conv
 from .node import Dense
 from .plan import Instruction, Plan
 from .qparams import Quantization
@@ -26,3 +27,17 @@ def compile_graph(graph, calibration, *, weight_bits=None):
         kernel = lower(operator, tuple(parameters[source] for source in sources), parameters[name], tuple(channels[name]) if name in channels else 8)
         instructions.append(Instruction(name, sources, kernel))
     return Plan(graph, parameters['input'], tuple(instructions))
+
+
+def compile_conv(spec, input, convolution, output=None):
+    if not isinstance(spec, Conv1D):
+        raise ValueError('expected a causal convolution operator')
+    if not isinstance(input, Quantization) or not isinstance(convolution, Quantization):
+        raise ValueError('missing activation quantization parameters')
+    if spec.residual and not isinstance(output, Quantization):
+        raise ValueError('missing activation quantization parameters')
+    if output is None:
+        output = convolution
+    elif not isinstance(output, Quantization):
+        raise ValueError('missing activation quantization parameters')
+    return lower_conv(spec, input, convolution, output)

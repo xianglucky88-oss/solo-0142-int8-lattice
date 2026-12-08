@@ -156,9 +156,172 @@ def search_limit():
     return {'unbounded_search_rejected': True, 'duplicate_cohort_rejected': True}
 
 
+def stream_fixture():
+    from int8lattice import Conv1D, compile_conv
+    from int8lattice.qparams import from_range
+
+    spec = Conv1D((((0.6, -0.4), (0.1, 0.2), (-0.3, 0.5)),
+                   ((0.04, 0.1), (-0.2, 0.3), (0.25, -0.15))),
+                  (0.03, -0.02), dilation=2, stride=3)
+    samples = [((i * 7 % 13 - 6) * 0.31 + 0.4, (i * 5 % 11 - 5) * 0.27 - 0.2) for i in range(40)]
+    for i in range(28, 40):
+        samples[i] = (samples[i][0] * 1.8, samples[i][1] * 1.8)
+    samples[35] = (30.0, -30.0)
+
+    def conv_at(n):
+        out = []
+        for ch in range(2):
+            acc = spec.bias[ch]
+            for k in range(3):
+                m = n - (2 - k) * 2
+                for i in range(2):
+                    acc += samples[m][i] * spec.weights[ch][k][i] if m >= 0 else 0.0
+            out.append(acc)
+        return out
+
+    convs, adds = [], []
+    for n in range(0, 28, 3):
+        conv = conv_at(n)
+        convs.extend(conv)
+        adds.extend(conv[i] + samples[n][i] for i in range(2))
+    flat = [value for sample in samples[:28] for value in sample]
+    plan = compile_conv(spec, from_range(min(flat), max(flat)),
+                        from_range(min(convs), max(convs)),
+                        from_range(min(adds), max(adds)))
+    return plan, samples
+
+
+def stream():
+    from int8lattice import Conv1D, compile_conv, open_stream, run_sequence
+    from int8lattice.accumulators import dot
+    from int8lattice.requant import apply as rescale
+    from int8lattice.saturation import bound
+
+    plan, samples = stream_fixture()
+    assert plan.receptive_field == 5 and plan.spec.channels_in == 2
+    reference = run_sequence(plan, samples)
+    assert len(reference.outputs) == 14 and reference.saturated > 0
+
+    for size in (1, 2, 3, 5, 7, 16, 40):
+        stream = open_stream(plan)
+        delivered, clipped = [], 0
+        for i in range(0, len(samples), size):
+            chunk = stream.push(samples[i:i + size])
+            delivered.extend(chunk.outputs)
+            clipped += chunk.saturated
+            assert stream.buffered <= plan.receptive_field
+        assert tuple(delivered) == reference.outputs and clipped == reference.saturated
+        assert (stream.received, stream.emitted, stream.buffered) == (40, 14, 5)
+
+    stream, delivered, clipped, index = open_stream(plan), [], 0, 0
+    for cut in (1, 4, 2, 9, 3, 1, 6, 14):
+        chunk = stream.push(samples[index:index + cut])
+        delivered.extend(chunk.outputs)
+        clipped += chunk.saturated
+        index += cut
+    assert index == 40 and tuple(delivered) == reference.outputs and clipped == reference.saturated
+
+    other = [(-a, b) for a, b in samples]
+    first, second = open_stream(plan), open_stream(plan)
+    left, right = [], []
+    for i in range(0, 40, 3):
+        left.extend(first.push(samples[i:i + 3]).outputs)
+        right.extend(second.push(other[i:i + 3]).outputs)
+    assert tuple(left) == reference.outputs
+    assert tuple(right) == run_sequence(plan, other).outputs
+
+    quantized = [quantize(sample, plan.input)[0].values for sample in samples]
+    for record in reference.outputs:
+        n = record.sample
+        assert n == record.position * 3
+        assert set(record.nodes) == {'conv', 'residual', 'add'}
+        assert record.nodes['conv'].samples == (n - 4, n - 2, n)
+        assert record.nodes['residual'].samples == record.nodes['add'].samples == (n,)
+        assert record.nodes['residual'].codes == quantized[n]
+        assert record.nodes['residual'].saturated == 0
+        assert record.output == Tensor(record.nodes['add'].codes, plan.output)
+
+    def manual(record):
+        n = record.sample
+        conv = []
+        for channel, bias, scale in zip(plan.channels, plan.bias, plan.scales):
+            acc = bias
+            for k, m in enumerate((n - 4, n - 2, n)):
+                for i in range(2):
+                    acc += (quantized[m][i] - plan.input.zero) * channel.values[k * 2 + i] if m >= 0 else 0
+            conv.append(rescale(((acc, scale),)) + plan.convolution.zero)
+        conv_codes, conv_saturated = bound(conv)
+        add = [rescale(((a - plan.convolution.zero, plan.left), (b - plan.input.zero, plan.right))) + plan.output.zero
+               for a, b in zip(conv_codes, quantized[n])]
+        add_codes, add_saturated = bound(add)
+        assert record.nodes['conv'].codes == conv_codes and record.nodes['conv'].saturated == conv_saturated
+        assert record.nodes['add'].codes == add_codes and record.nodes['add'].saturated == add_saturated
+
+    manual(reference.outputs[0])
+    manual(reference.outputs[3])
+    manual(reference.outputs[-1])
+    assert reference.outputs[0].nodes['conv'].samples == (-4, -2, 0)
+    assert plan.input.zero != 0
+    assert quantize((0.0, 0.0), plan.input)[0].values == (plan.input.zero,) * 2
+
+    conv_saturated = sum(record.nodes['conv'].saturated for record in reference.outputs)
+    add_saturated = sum(record.nodes['add'].saturated for record in reference.outputs)
+    assert conv_saturated > 0 and add_saturated > 0
+
+    tensors = [quantize(sample, plan.input)[0] for sample in samples]
+    chunk = open_stream(plan).push(tensors)
+    assert chunk.outputs == reference.outputs and chunk.saturated == 0
+
+    stream = open_stream(plan)
+    assert stream.push(()).outputs == ()
+    assert len(stream.push(samples[:1]).outputs) == 1
+    quiet = stream.push(samples[1:3])
+    assert quiet.outputs == () and quiet.saturated == 0
+    assert stream.push(samples[3:]).outputs == reference.outputs[1:]
+
+    stream = open_stream(plan)
+    for i in range(1000):
+        stream.push([(0.01 * (i % 7), -0.02 * (i % 5))])
+        assert stream.buffered <= plan.receptive_field
+    assert (stream.received, stream.emitted, stream.buffered) == (1000, 334, 5)
+    resident = stream.buffered
+
+    plain = Conv1D((((0.5, -0.2), (0.1, 0.4)), ((0.3, 0.1), (-0.2, 0.2)), ((0.05, 0.2), (0.1, -0.1))),
+                   (0.01, 0.0, -0.02), dilation=2, stride=2, residual=False)
+    plain_plan = compile_conv(plain, Quantization(0.02, -5), Quantization(0.05, 3))
+    plain_reference = run_sequence(plain_plan, samples)
+    assert all(set(record.nodes) == {'conv'} for record in plain_reference.outputs)
+    assert all(record.output == Tensor(record.nodes['conv'].codes, plain_plan.convolution) for record in plain_reference.outputs)
+    stream = open_stream(plain_plan)
+    delivered = []
+    for i in range(0, 40, 6):
+        delivered.extend(stream.push(samples[i:i + 6]).outputs)
+    assert tuple(delivered) == plain_reference.outputs
+
+    with TestCase().assertRaises(ValueError):
+        open_stream(plan).push([Tensor((0, 0), Quantization(1, 0))])
+    with TestCase().assertRaises(ValueError):
+        open_stream(plan).push([(1.0, 2.0, 3.0)])
+    with TestCase().assertRaises(ValueError):
+        open_stream(plan).push([(float('nan'), 0.0)])
+    with TestCase().assertRaises(ValueError):
+        Conv1D((((0.1,),),), (0.0,), dilation=0)
+    with TestCase().assertRaises(ValueError):
+        Conv1D((((0.1,),),), (0.0,), stride=0)
+    with TestCase().assertRaises(ValueError):
+        Conv1D((((0.1, 0.2),),), (0.0,))
+    with TestCase().assertRaises(ValueError):
+        compile_conv(plan.spec, Quantization(0.02, -5), Quantization(0.05, 3))
+    return {'positions': len(reference.outputs), 'granularities_checked': 7,
+            'first_window': reference.outputs[0].nodes['conv'].samples,
+            'conv_saturated': conv_saturated, 'add_saturated': add_saturated,
+            'input_saturated': reference.saturated, 'receptive_field': plan.receptive_field,
+            'resident_samples_after_1000': resident, 'interleaved_independent': True}
+
+
 WORKFLOWS = {'calibrate': calibration, 'compile': compile_plan, 'execute': execute, 'compare': comparison, 'saturate': saturate}
 WORKFLOWS.update(budget=deployment_budget, lowering=precision_lowering, ranking=cohort_ranking,
-                 drift=frozen_drift, search=search_limit)
+                 drift=frozen_drift, search=search_limit, stream=stream)
 
 
 def verification_report(workflow):

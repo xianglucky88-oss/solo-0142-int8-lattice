@@ -84,6 +84,14 @@
         "int8lattice/cohorts.py",
         "int8lattice/precision_search.py"
       ]
+    },
+    {
+      "id": "streaming",
+      "responsibility": "流式因果卷积状态、无卷积残差合流、分片交付与完整序列参考",
+      "paths": [
+        "int8lattice/conv.py",
+        "int8lattice/streaming.py"
+      ]
     }
   ],
   "workflows": [
@@ -261,6 +269,25 @@
       "success": "超限返回清晰错误，无部分选择",
       "failure": "重名数据群拒绝",
       "verification": "python3 -B -m scripts.verify search"
+    },
+    {
+      "id": "stream",
+      "name": "流式因果卷积分片一致性",
+      "entry": "open_stream",
+      "module_ids": [
+        "streaming",
+        "operators",
+        "arithmetic",
+        "tensor",
+        "runtime"
+      ],
+      "steps": [
+        "按任意粒度推送序列分片并交付已确定输出",
+        "样本编号、输出位置、逐节点整数码及截断计数与完整序列参考一致"
+      ],
+      "success": "切分粒度不影响样本编号、输出位置、逐节点整数码及截断计数",
+      "failure": "不兼容的分片张量或非法卷积配置在进入算子前拒绝",
+      "verification": "python3 -B -m scripts.verify stream"
     }
   ],
   "complexity": {
@@ -274,7 +301,8 @@
       "混合精度实际整数降级",
       "按数据群做精度排序",
       "部署计划固定后复核",
-      "搜索规模与数据群去重"
+      "搜索规模与数据群去重",
+      "流式因果卷积分片一致性"
     ]
   }
 }

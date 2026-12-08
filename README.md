@@ -41,8 +41,27 @@ print(compare(plan, [(-0.4, 0.6), (0.8, -0.3)])['output'])
 | `predict` | Dense、Add 和 ReLU 在整数域按尺度串联 | 不兼容的输入张量在进入算子前拒绝 |
 | `compare` | 量化输出可与同一网络浮点输出逐节点比较 | 空评估集明确拒绝 |
 | `predict` | 饱和计数随推理结果返回 | 并列正负舍入和超范围值使用明示规则 |
+| `stream` | 切分粒度不影响样本编号、输出位置、逐节点整数码及截断计数 | 不兼容的分片张量或非法卷积配置在进入算子前拒绝 |
 
 `python3 -B -m scripts.verify <workflow>` 可独立运行一个工作流。完整接口、数据契约和验证边界见 [PROJECT_SPEC.md](PROJECT_SPEC.md)。独立测试套件暂缓，仓库提供生产接口的有界工作流检查。
+
+### 多通道整数流式因果卷积
+
+```python
+from int8lattice import Conv1D, compile_conv, open_stream, run_sequence
+from int8lattice.qparams import Quantization
+
+spec = Conv1D((((0.6, -0.4), (0.1, 0.2), (-0.3, 0.5)),
+               ((0.04, 0.1), (-0.2, 0.3), (0.25, -0.15))),
+              (0.03, -0.02), dilation=2, stride=3)
+plan = compile_conv(spec, Quantization(0.015, -24), Quantization(0.014, -74), Quantization(0.021, -44))
+stream = open_stream(plan)
+delivery = stream.push([(0.5, -0.3), (0.1, 0.2), (-0.4, 0.6), (0.2, 0.1)])
+for record in delivery.outputs:
+    print(record.position, record.sample, record.output.values, record.nodes['conv'].samples)
+```
+
+`Conv1D` 按输出通道 × 卷积核拍 × 输入通道给出浮点权重，支持非单位膨胀与步幅。左侧边界为实值零，以输入张量零点码参与整数累加；无卷积残差与卷积路同下采样率，两路在同一绝对采样位置合流，各自在算子输出边界单次舍入并饱和。`open_stream` 的每个实例独立推进交错序列；`push` 交付片段到达后已确定的输出，片段之间的常驻内存不超过感受野 × 通道数。任意切分粒度下，可按算子和位置查询的样本编号、输出位置、逐节点整数码及实际截断计数都与 `run_sequence` 完整序列参考一致。样本可传浮点向量或带同一尺度和零点的 INT8 `Tensor`。
 
 ### 逐通道混合精度与部署预算
 
