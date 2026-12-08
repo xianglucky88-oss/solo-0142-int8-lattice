@@ -47,6 +47,30 @@
     {
       "workflow_id": "search",
       "command": "python3 -B -m scripts.verify search"
+    },
+    {
+      "workflow_id": "install",
+      "command": "python3 -B -m scripts.verify install"
+    },
+    {
+      "workflow_id": "update",
+      "command": "python3 -B -m scripts.verify update"
+    },
+    {
+      "workflow_id": "guard",
+      "command": "python3 -B -m scripts.verify guard"
+    },
+    {
+      "workflow_id": "recover",
+      "command": "python3 -B -m scripts.verify recover"
+    },
+    {
+      "workflow_id": "concurrent",
+      "command": "python3 -B -m scripts.verify concurrent"
+    },
+    {
+      "workflow_id": "footprint",
+      "command": "python3 -B -m scripts.verify footprint"
     }
   ]
 }

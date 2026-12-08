@@ -84,6 +84,15 @@
         "int8lattice/cohorts.py",
         "int8lattice/precision_search.py"
       ]
+    },
+    {
+      "id": "deployment",
+      "responsibility": "制品格式、初装与增量打包、版本化安装、崩溃恢复与在途版本核对",
+      "paths": [
+        "int8lattice/artifact.py",
+        "int8lattice/deploy.py",
+        "int8lattice/service.py"
+      ]
     }
   ],
   "workflows": [
@@ -261,6 +270,104 @@
       "success": "超限返回清晰错误，无部分选择",
       "failure": "重名数据群拒绝",
       "verification": "python3 -B -m scripts.verify search"
+    },
+    {
+      "id": "install",
+      "name": "初装包打包与装入",
+      "entry": "package_initial",
+      "module_ids": [
+        "deployment",
+        "graph",
+        "runtime"
+      ],
+      "steps": [
+        "把编译结果写成自包含初装包并核对预算",
+        "装入服务目录后按整版推理"
+      ],
+      "success": "初装包装入服务目录并按整版推理",
+      "failure": "损坏或超 64 位偏置的制品拒绝",
+      "verification": "python3 -B -m scripts.verify install"
+    },
+    {
+      "id": "update",
+      "name": "增量通道换版",
+      "entry": "package_update",
+      "module_ids": [
+        "deployment",
+        "graph",
+        "runtime"
+      ],
+      "steps": [
+        "比对两个编译结果并打包至多 8 个通道",
+        "换版后与新编译结果完全一致并跨重启生效"
+      ],
+      "success": "增量包换版后与新编译结果完全一致",
+      "failure": "拓扑、形状或量化参数漂移拒绝打包",
+      "verification": "python3 -B -m scripts.verify update"
+    },
+    {
+      "id": "guard",
+      "name": "损坏制品与基版守卫",
+      "entry": "DeployService.update",
+      "module_ids": [
+        "deployment",
+        "runtime"
+      ],
+      "steps": [
+        "逐一拒绝损坏包与错误基版",
+        "当前服务版本与推理保持不变"
+      ],
+      "success": "基版不符或制品损坏时保留当前服务",
+      "failure": "损坏包与错误基版逐一拒绝",
+      "verification": "python3 -B -m scripts.verify guard"
+    },
+    {
+      "id": "recover",
+      "name": "中断安装恢复",
+      "entry": "DeployService",
+      "module_ids": [
+        "deployment"
+      ],
+      "steps": [
+        "日志在而标记未提交则前滚补全",
+        "标记已提交则丢弃陈旧日志并截断半成品追加"
+      ],
+      "success": "中断的安装重启后恢复完整版本",
+      "failure": "半成品追加截断，陈旧日志丢弃",
+      "verification": "python3 -B -m scripts.verify recover"
+    },
+    {
+      "id": "concurrent",
+      "name": "更新期间在途版本核对",
+      "entry": "DeployService.predict",
+      "module_ids": [
+        "deployment",
+        "runtime",
+        "operators"
+      ],
+      "steps": [
+        "两个请求与一次更新并行",
+        "请求以接单时生效的整版返回"
+      ],
+      "success": "更新期间接单以接单时整版返回",
+      "failure": "在途请求版本不被换版污染",
+      "verification": "python3 -B -m scripts.verify concurrent"
+    },
+    {
+      "id": "footprint",
+      "name": "大模型包体与内存预算",
+      "entry": "DeployService",
+      "module_ids": [
+        "deployment",
+        "runtime"
+      ],
+      "steps": [
+        "32 MiB 级混合精度残差图打包与装机",
+        "并行下核对磁盘与常驻内存峰值"
+      ],
+      "success": "32 MiB 级残差图的包体与内存预算达标",
+      "failure": "超预算即失败",
+      "verification": "python3 -B -m scripts.verify footprint"
     }
   ],
   "complexity": {
@@ -274,7 +381,13 @@
       "混合精度实际整数降级",
       "按数据群做精度排序",
       "部署计划固定后复核",
-      "搜索规模与数据群去重"
+      "搜索规模与数据群去重",
+      "初装包打包与装入",
+      "增量通道换版",
+      "损坏制品与基版守卫",
+      "中断安装恢复",
+      "更新期间在途版本核对",
+      "大模型包体与内存预算"
     ]
   }
 }
