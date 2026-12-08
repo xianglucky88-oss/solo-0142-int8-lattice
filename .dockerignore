@@ -1,7 +1,7 @@
-.git
-**/__pycache__
-.venv
-.env*
-*.pyc
-build
-dist
+**
+!int8lattice/
+!int8lattice/**
+!scripts/
+!scripts/**
+**/__pycache__/
+**/*.py[cod]

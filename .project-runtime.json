@@ -27,6 +27,26 @@
     {
       "workflow_id": "saturate",
       "command": "python3 -B -m scripts.verify saturate"
+    },
+    {
+      "workflow_id": "budget",
+      "command": "python3 -B -m scripts.verify budget"
+    },
+    {
+      "workflow_id": "lowering",
+      "command": "python3 -B -m scripts.verify lowering"
+    },
+    {
+      "workflow_id": "ranking",
+      "command": "python3 -B -m scripts.verify ranking"
+    },
+    {
+      "workflow_id": "drift",
+      "command": "python3 -B -m scripts.verify drift"
+    },
+    {
+      "workflow_id": "search",
+      "command": "python3 -B -m scripts.verify search"
     }
   ]
 }

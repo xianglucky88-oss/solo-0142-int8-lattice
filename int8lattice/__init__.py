@@ -7,3 +7,8 @@ from .node import Add, Dense, ReLU
 from .tensor import Tensor
 
 __all__ = ['Add', 'Dense', 'Graph', 'ReLU', 'Tensor', 'calibrate', 'compare', 'compile_graph', 'predict']
+
+from .cohorts import Cohort, CohortResult
+from .precision_search import SelectedPrecision, select_precision
+
+__all__ += ['Cohort', 'CohortResult', 'SelectedPrecision', 'select_precision']

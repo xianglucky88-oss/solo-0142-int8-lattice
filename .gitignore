@@ -18,3 +18,5 @@ dist/
 !.env.*.sample
 !.env.*.template
 .DS_Store
+
+quantization-report.json

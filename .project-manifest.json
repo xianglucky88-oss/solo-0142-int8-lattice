@@ -75,6 +75,15 @@
         "int8lattice/comparison.py",
         "int8lattice/fixtures.py"
       ]
+    },
+    {
+      "id": "precision",
+      "responsibility": "逐通道混合精度、实际字节预算与 cohort 门槛",
+      "paths": [
+        "int8lattice/precision_layout.py",
+        "int8lattice/cohorts.py",
+        "int8lattice/precision_search.py"
+      ]
     }
   ],
   "workflows": [
@@ -167,6 +176,91 @@
       "success": "饱和计数随推理结果返回",
       "failure": "并列正负舍入和超范围值使用明示规则",
       "verification": "python3 -B -m scripts.verify saturate"
+    },
+    {
+      "id": "budget",
+      "name": "以码字节限制精度分配",
+      "entry": "select_precision",
+      "module_ids": [
+        "precision",
+        "graph",
+        "runtime"
+      ],
+      "steps": [
+        "按实际整数码宽枚举可行布局",
+        "打包载荷满足预算"
+      ],
+      "success": "打包载荷满足预算",
+      "failure": "低于全 INT8 大小时拒绝",
+      "verification": "python3 -B -m scripts.verify budget"
+    },
+    {
+      "id": "lowering",
+      "name": "混合精度实际整数降级",
+      "entry": "compile_graph",
+      "module_ids": [
+        "precision",
+        "operators",
+        "arithmetic"
+      ],
+      "steps": [
+        "提升单个 Dense 输出通道并派生乘子",
+        "在同一输入上获得更低最大误差"
+      ],
+      "success": "在同一输入上获得更低最大误差",
+      "failure": "未知节点或非法通道拒绝",
+      "verification": "python3 -B -m scripts.verify lowering"
+    },
+    {
+      "id": "ranking",
+      "name": "按数据群做精度排序",
+      "entry": "select_precision",
+      "module_ids": [
+        "precision",
+        "runtime",
+        "reference"
+      ],
+      "steps": [
+        "求浮点参考并比较各群最大误差和饱和率",
+        "在预算内优先选全群通过的布局"
+      ],
+      "success": "在预算内优先选全群通过的布局",
+      "failure": "单群退化会改变排序",
+      "verification": "python3 -B -m scripts.verify ranking"
+    },
+    {
+      "id": "drift",
+      "name": "部署计划固定后复核",
+      "entry": "SelectedPrecision.audit",
+      "module_ids": [
+        "precision",
+        "calibration",
+        "runtime"
+      ],
+      "steps": [
+        "固定既有布局评估新分布",
+        "输出阶跃变化而版型和权重载荷保持一致"
+      ],
+      "success": "输出阶跃变化而版型和权重载荷保持一致",
+      "failure": "漂移可使原布局越过门槛",
+      "verification": "python3 -B -m scripts.verify drift"
+    },
+    {
+      "id": "search",
+      "name": "搜索规模与数据群去重",
+      "entry": "select_precision",
+      "module_ids": [
+        "precision",
+        "graph",
+        "reference"
+      ],
+      "steps": [
+        "用明示候选上限约束可行布局数",
+        "超限返回清晰错误，无部分选择"
+      ],
+      "success": "超限返回清晰错误，无部分选择",
+      "failure": "重名数据群拒绝",
+      "verification": "python3 -B -m scripts.verify search"
     }
   ],
   "complexity": {
@@ -175,7 +269,12 @@
       "拓扑与量化参数契约",
       "整数累加与定点重标度",
       "浮点对照与逐节点误差",
-      "定点边界与饱和归因"
+      "定点边界与饱和归因",
+      "以码字节限制精度分配",
+      "混合精度实际整数降级",
+      "按数据群做精度排序",
+      "部署计划固定后复核",
+      "搜索规模与数据群去重"
     ]
   }
 }

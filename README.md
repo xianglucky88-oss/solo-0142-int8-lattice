@@ -43,3 +43,19 @@ print(compare(plan, [(-0.4, 0.6), (0.8, -0.3)])['output'])
 | `predict` | 饱和计数随推理结果返回 | 并列正负舍入和超范围值使用明示规则 |
 
 `python3 -B -m scripts.verify <workflow>` 可独立运行一个工作流。完整接口、数据契约和验证边界见 [PROJECT_SPEC.md](PROJECT_SPEC.md)。独立测试套件暂缓，仓库提供生产接口的有界工作流检查。
+
+### 逐通道混合精度与部署预算
+
+```python
+from int8lattice import Cohort, calibrate, select_precision
+from int8lattice.fixtures import representative_rows, residual_graph
+
+graph = residual_graph()
+calibration = calibrate(graph, representative_rows())
+cohorts = [Cohort("shift", ((-1.3, -1.9),), max_error=0.0066)]
+selection = select_precision(graph, calibration, cohorts, byte_budget=10)
+print(selection.selected.layout, selection.selected.passed)
+print(len(selection.weight_payload()), selection.audit(cohorts))
+```
+
+预算统计可达 Dense 指令的 INT8 和 INT16 权重码字节，激活仍使用 INT8，缩放和偏置单独核算。手动编译时 `weight_bits={("main", 0): 16}` 指定节点和输出通道。按分组误差及输出饱和率排序，`selected.passed` 表示各组是否同时达标。`audit` 在固定计划上复核新数据，不重新搜索布局。
