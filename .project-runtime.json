@@ -47,6 +47,14 @@
     {
       "workflow_id": "search",
       "command": "python3 -B -m scripts.verify search"
+    },
+    {
+      "workflow_id": "mac",
+      "command": "python3 -B -m scripts.verify mac"
+    },
+    {
+      "workflow_id": "wide",
+      "command": "python3 -B -m scripts.verify wide"
     }
   ]
 }

@@ -59,3 +59,32 @@ print(len(selection.weight_payload()), selection.audit(cohorts))
 ```
 
 预算统计可达 Dense 指令的 INT8 和 INT16 权重码字节，激活仍使用 INT8，缩放和偏置单独核算。手动编译时 `weight_bits={("main", 0): 16}` 指定节点和输出通道。按分组误差及输出饱和率排序，`selected.passed` 表示各组是否同时达标。`audit` 在固定计划上复核新数据，不重新搜索布局。
+
+## 仅签名 32 位整数目标的窄整数部署
+
+宿主机路径用 Python 无界整数累加（`int8lattice.accumulators`），不能证明混合 INT8/INT16 全连接能在只有有符号 32 位乘加通道的设备上执行。`int8lattice.device` 与 `int8lattice.i32` 按设备字宽建模，提供两类可部署通道与按输出通道的直接乘加资格查询：
+
+- `i32` 是设备字模型：每个操作数和结果都经 `word()` 断言落在 `[-2^31, 2^31-1]`，乘法仅在精确乘积也入字时合法，无任何 64 位运算。
+- `mac_eligibility(channel, inputs, zero_point)` 逐输出通道返回静态最坏边界、本批实际边界以及 `static_eligible` / `observed_eligible`。INT8×INT8 与 INT8×INT16 的单次乘积都在字内，只有累加可能越界。
+- `deploy_dense(plan, tensor)` 对静态合格通道发 `direct-32` 单字乘加通道；对越界通道发 `wide-2x32` 通道——用两个 32 位字合成的 `WideAccumulator` 精确累加，1024 维以上宽层、抵消项和偏置都不回绕。两条通道输出逐位一致。
+- 重标度只用 15 位 chunk 的 32 位乘加与移位完成（`device_requant`），并列舍入远离零；当结果超出设备字宽时保留精确值，仅在原 INT8 输出边界饱和。`audited_deploy_dense` 同时返回逐类设备操作计数与零字宽违规证据。
+- `int8lattice.exact_reference.reference_dense` 是独立的无限精度整数参考；`fractional_reference_dense` 从原始浮点与有理尺度出发复核。`permute_dimensions` 与 `deploy_batch` 验证维度同构重排、样本顺序与批次变化不改变对应结果。
+
+```python
+from int8lattice import Quantization, deploy_dense, mac_eligibility, reference_dense
+from int8lattice.tensor import Tensor
+
+eligibility = mac_eligibility(weight_channel, activation_codes, zero_point)
+deployment = deploy_dense(dense_plan, activation)          # 自动选 direct / wide
+assert [c.accumulator for c in deployment.channels] == list(reference_dense(dense_plan, activation)['dots'])
+print(deployment.report(0).lane, deployment.saturation_count)
+```
+
+工作流 `mac` 给出逐通道资格边界，`wide` 在 2048 维混合精度层上对照精确参考、演示朴素单字通道的回绕与宽通道的精确结果，并检查重排与批次不变性及设备操作审计。随机差分与字宽单元测试位于 `tests/`：
+
+```bash
+python3 -B -m scripts.verify mac
+python3 -B -m scripts.verify wide
+python3 -B -m scripts.device_stress
+python3 -m unittest discover -s tests
+```

@@ -156,9 +156,118 @@ def search_limit():
     return {'unbounded_search_rejected': True, 'duplicate_cohort_rejected': True}
 
 
+def mac_qualification():
+    """Per-output-channel direct-MAC eligibility on an int32-only target."""
+    from int8lattice import mac_eligibility
+    from int8lattice.device import i32
+    from int8lattice.weights import WeightChannel
+
+    width = 1024
+    inputs = tuple(127 for _ in range(width))
+    int8_channel = WeightChannel(tuple(127 for _ in range(width)), 1.0, 8)
+    int16_channel = WeightChannel(tuple(32767 for _ in range(width)), 1.0, 16)
+    q8 = mac_eligibility(int8_channel, inputs, 0, channel_index=0)
+    q16 = mac_eligibility(int16_channel, inputs, 0, channel_index=1)
+    assert q8.static_eligible and q8.static_bound <= i32.INT32_MAX
+    assert not q16.static_eligible and q16.static_bound > i32.INT32_MAX
+    assert q8.word_capacity == i32.INT32_MAX
+    # A small actual batch can stay in range even when the static bound fails.
+    wide_static = WeightChannel(tuple(32767 for _ in range(1024)), 1.0, 16)
+    q16_small = mac_eligibility(
+        wide_static, (127, 1) + (0,) * 1022, 0, channel_index=0,
+        observed_sums=127 * 32767 + 32767,
+    )
+    assert not q16_small.static_eligible and q16_small.observed_eligible
+    return {
+        'word_capacity': i32.INT32_MAX,
+        'int8_static_bound': q8.static_bound,
+        'int16_static_bound': q16.static_bound,
+        'int8_direct_eligible': q8.static_eligible,
+        'int16_direct_eligible': q16.static_eligible,
+        'int16_batch_only_eligible': q16_small.observed_eligible,
+    }
+
+
+def wide_deployment():
+    """Wide mixed-precision layer: exact reference, lanes and invariance."""
+    import random
+    from int8lattice import (
+        Quantization, deploy_batch, deploy_dense, naive_wrapped_dot,
+        permute_dimensions, reference_dense,
+    )
+    from int8lattice.device import i32
+    from int8lattice.tensor import Tensor
+    from scripts.device_smoke import _adversarial_overflow_plan, make_wide_plan
+
+    width = 2048
+    plan, input_params, *_ = make_wide_plan(width)
+    rng = random.Random(11)
+    activation = Tensor(tuple(rng.randint(-128, 127) for _ in range(width)), input_params)
+    reference = reference_dense(plan, activation)
+    deployment = deploy_dense(plan, activation)
+    assert [r.accumulator for r in deployment.channels] == list(reference['dots'])
+    assert list(deployment.output_codes) == list(reference['codes'])
+    assert deployment.saturation_count == reference['saturation_count']
+    assert deployment.direct_channels and deployment.wide_channels
+
+    # Deterministic overflow: the naive word lane wraps, the wide lane is exact.
+    adv_plan, adv_inputs, true_dot = _adversarial_overflow_plan(1024)
+    adv_activation = Tensor(tuple(adv_inputs), Quantization(1.0, 0))
+    adv_deploy = deploy_dense(adv_plan, adv_activation)
+    wrapped = naive_wrapped_dot(tuple(adv_inputs), adv_plan.channels[0].values, 0)
+    assert wrapped == i32.wrap(true_dot) and wrapped != true_dot
+    assert adv_deploy.channels[0].accumulator == true_dot
+    assert adv_deploy.output_codes == reference_dense(adv_plan, adv_activation)['codes']
+
+    # Dimension permutation and batch reorder/split invariance.
+    order = list(range(width))
+    rng.shuffle(order)
+    permuted_plan, permuted_activation = permute_dimensions(plan, activation, order)
+    assert deploy_dense(permuted_plan, permuted_activation).output_codes == deployment.output_codes
+    activations = [Tensor(tuple(rng.randint(-128, 127) for _ in range(width)), input_params)
+                   for _ in range(4)]
+    batch = deploy_batch(plan, activations)
+    reordered = deploy_batch(plan, list(reversed(activations)))
+    assert [b.output_codes for b in batch] == list(reversed([b.output_codes for b in reordered]))
+    split = deploy_batch(plan, activations[:1]) + deploy_batch(plan, activations[1:])
+    assert [b.output_codes for b in split] == [b.output_codes for b in batch]
+
+    # End-to-end: a real mixed-precision compiled graph must give the same
+    # Dense output on the int32 device as the host prediction, with an
+    # explicit audit of executed device operations and zero word violations.
+    from int8lattice import audited_deploy_dense, calibrate, compile_graph, predict
+    from int8lattice.fixtures import residual_graph, representative_rows
+    from int8lattice.packed import DensePlan
+    from int8lattice.tensor import quantize
+    graph = residual_graph()
+    calibration = calibrate(graph, representative_rows())
+    compiled = compile_graph(graph, calibration,
+                             weight_bits={('main', 0): 16, ('skip', 1): 16})
+    source, _ = quantize((0.5, -0.3), compiled.input_params)
+    dense = next(item for item in compiled.instructions if isinstance(item.kernel, DensePlan))
+    graph_deploy, audit = audited_deploy_dense(dense.kernel, source)
+    assert graph_deploy.output_codes == predict(compiled, (0.5, -0.3)).trace[dense.name].values
+    assert audit and all(count > 0 for count in audit.values())
+    return {
+        'input_width': width,
+        'direct_channels': list(deployment.direct_channels),
+        'wide_channels': list(deployment.wide_channels),
+        'overflow_dot_product': true_dot,
+        'naive_word_wrapped_to': wrapped,
+        'wide_lane_exact': adv_deploy.channels[0].accumulator == true_dot,
+        'saturation_count': deployment.saturation_count,
+        'permutation_invariant': True,
+        'batch_invariant': True,
+        'graph_device_matches_host': True,
+        'device_operations': audit,
+        'word_violations': 0,
+    }
+
+
 WORKFLOWS = {'calibrate': calibration, 'compile': compile_plan, 'execute': execute, 'compare': comparison, 'saturate': saturate}
 WORKFLOWS.update(budget=deployment_budget, lowering=precision_lowering, ranking=cohort_ranking,
-                 drift=frozen_drift, search=search_limit)
+                 drift=frozen_drift, search=search_limit,
+                 mac=mac_qualification, wide=wide_deployment)
 
 
 def verification_report(workflow):
