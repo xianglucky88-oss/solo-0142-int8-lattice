@@ -18,3 +18,11 @@ def predict(plan, sample):
         output, count = dispatch(instruction.kernel, tuple(values[name] for name in instruction.sources))
         values[instruction.name], saturation[instruction.name] = output, count
     return Prediction(values[plan.graph.output], MappingProxyType(values), MappingProxyType(saturation))
+
+
+def predict_many(plan, samples):
+    """Run samples one by one; alignment by index makes this order and batching invariant."""
+    rows = tuple(tuple(sample) for sample in samples)
+    if not rows:
+        raise ValueError('prediction set is empty')
+    return tuple(predict(plan, row) for row in rows)

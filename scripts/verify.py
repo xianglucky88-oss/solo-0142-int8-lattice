@@ -4,7 +4,7 @@ import platform
 from unittest import TestCase
 
 from dataclasses import asdict, replace
-from int8lattice import Add, Dense, Graph, Tensor, calibrate, compare, compile_graph, predict
+from int8lattice import Add, Dense, Graph, ReLU, Tensor, calibrate, compare, compile_graph, predict
 from int8lattice.fixtures import representative_rows, residual_graph
 from int8lattice.qparams import Quantization
 from int8lattice.requant import Multiplier, apply
@@ -156,9 +156,114 @@ def search_limit():
     return {'unbounded_search_rejected': True, 'duplicate_cohort_rejected': True}
 
 
+def feature_quantization():
+    from int8lattice import integer_codes, integer_manifest, predict_many, reference_predict
+    from int8lattice.deployment import saturation_counts
+    from int8lattice.feature_params import FeatureQuantization
+    from int8lattice.fixtures import weak_signal_graph, weak_signal_rows
+    from int8lattice.reference import reference_trace
+
+    graph = weak_signal_graph()
+    rows = weak_signal_rows()
+    nodes = ['input', *(name for name, _ in graph.nodes)]
+
+    per_tensor = compile_graph(graph, calibrate(graph, rows))
+    feature_cal = calibrate(graph, rows, feature_nodes=nodes)
+    per_feature = compile_graph(graph, feature_cal)
+
+    # Every per-feature range contains zero and is independent; constant-zero features infer.
+    widths = dict(graph.widths)
+    for name in nodes:
+        params = feature_cal.quantization[name]
+        assert isinstance(params, FeatureQuantization) and params.width == widths[name]
+        assert all(scale > 0 for scale in params.scales)
+        assert all(-128 <= zero <= 127 for zero in params.zeros)
+        for low, high in feature_cal.feature_ranges[name]:
+            assert low <= 0.0 <= high
+
+    # Calibration is order and batching invariant.
+    reordered = calibrate(graph, tuple(reversed(rows)), feature_nodes=nodes)
+    assert reordered.quantization == feature_cal.quantization
+    assert reordered.feature_ranges == feature_cal.feature_ranges
+
+    # Independent exact integer reference agrees node by node on every sample.
+    for row in rows:
+        runtime = predict(per_feature, row)
+        exact = reference_predict(per_feature, row)
+        for node in runtime.trace:
+            assert exact[node].values == runtime.trace[node].values
+
+    # Alignment by index: results are immune to input order and batch splitting.
+    indexed = tuple(predict(per_feature, row).output.values for row in rows)
+    assert tuple(item.output.values for item in predict_many(per_feature, rows)) == indexed
+    order = (3, 0, 5, 1, 6, 2, 4)
+    shuffled = [predict(per_feature, rows[i]).output.values for i in order]
+    assert shuffled == [indexed[i] for i in order]
+
+    # Published artifact is integer-only and exposes per-node codes and saturation counts.
+    manifest = integer_manifest(per_feature)
+    probe = predict(per_feature, rows[0])
+    codes, counts = integer_codes(probe), saturation_counts(probe)
+    assert set(codes) == set(counts) == {'input', *(name for name, _ in graph.nodes)}
+    assert all(isinstance(code, int) and -128 <= code <= 127 for vector in codes.values() for code in vector)
+    from int8lattice.precision_layout import encode_weights
+    assert manifest['weight_payload_bytes'] == len(encode_weights(per_feature)) > 0
+    assert all(node['kernel']['output']['mode'] == 'per_feature' for node in manifest['nodes'])
+
+    # Strong features interfere but the output never saturates; weak signal stays separable.
+    assert sum(predict(plan, row).saturation['output'] for plan in (per_tensor, per_feature) for row in rows) == 0
+    pair_a, pair_b = (5.0, -5.0, 0.05, -0.05), (5.0, -5.0, -0.05, 0.05)
+    weak_codes = (predict(per_feature, pair_a).output.values, predict(per_feature, pair_b).output.values)
+    assert weak_codes[0] != weak_codes[1]
+
+    def weak_error(plan):
+        return max(abs(reference_trace(graph, row)['output'][1]
+                       - predict(plan, row).output.real()[1]) for row in rows)
+
+    tensor_error, feature_error = weak_error(per_tensor), weak_error(per_feature)
+    assert feature_error < tensor_error
+
+    # Default per-tensor mode remains bit-exact against the published baseline.
+    _, _, default_plan = ready()
+    assert predict(default_plan, (0.5, -0.3)).output.values == (53, 46)
+    return {
+        'input_scales_per_tensor': per_tensor.input_params.scale,
+        'input_scales_per_feature': list(per_feature.input_params.scales),
+        'weak_channel_max_abs_error_per_tensor': tensor_error,
+        'weak_channel_max_abs_error_per_feature': feature_error,
+        'weak_signal_separable': True,
+        'output_saturation_total': 0,
+        'manifest_nodes': [node['name'] for node in manifest['nodes']],
+        'per_node_saturation': counts,
+    }
+
+
+def constant_zero_feature():
+    from int8lattice import reference_predict
+    from int8lattice.fixtures import representative_rows
+
+    graph = Graph(3, (
+        ('dense', Dense('input', ((0.5, 0.0, -0.2), (0.0, 0.0, 0.7)), (0.1, 0.0))),
+        ('relu', ReLU('dense')),
+    ), 'relu')
+    samples = ((1.0, 0.0, 2.0), (-1.0, 0.0, 1.5), (0.5, 0.0, -1.0), (0.0, 0.0, 0.0))
+    calibration = calibrate(graph, samples, feature_nodes=('input', 'dense', 'relu'))
+    zero_scale, zero_zero = calibration.quantization['input'].scales[1], calibration.quantization['input'].zeros[1]
+    assert zero_scale == 1.0 and zero_zero == 0
+    plan = compile_graph(graph, calibration)
+    for row in samples:
+        prediction = predict(plan, row)
+        exact = reference_predict(plan, row)
+        for node in prediction.trace:
+            assert exact[node].values == prediction.trace[node].values
+    return {'constant_zero_scale': zero_scale, 'constant_zero_zero_point': zero_zero,
+            'inference_output': list(predict(plan, samples[0]).output.values)}
+
+
 WORKFLOWS = {'calibrate': calibration, 'compile': compile_plan, 'execute': execute, 'compare': comparison, 'saturate': saturate}
 WORKFLOWS.update(budget=deployment_budget, lowering=precision_lowering, ranking=cohort_ranking,
-                 drift=frozen_drift, search=search_limit)
+                 drift=frozen_drift, search=search_limit, feature=feature_quantization,
+                 zero_feature=constant_zero_feature)
 
 
 def verification_report(workflow):

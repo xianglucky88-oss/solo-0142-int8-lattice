@@ -1,8 +1,10 @@
 from dataclasses import dataclass
 from struct import pack
 
+from .feature_packed import FeatureDensePlan
 from .node import Dense
 from .packed import DensePlan
+from .weights import WeightChannel
 
 
 @dataclass(frozen=True)
@@ -45,8 +47,10 @@ def encode_weights(plan):
     """Serialize integer weight codes in execution order, excluding scales and bias."""
     payload = bytearray()
     for instruction in plan.instructions:
-        if isinstance(instruction.kernel, DensePlan):
+        if isinstance(instruction.kernel, (DensePlan, FeatureDensePlan)):
             for channel in instruction.kernel.channels:
-                kind = 'b' if channel.bits == 8 else 'h'
-                payload.extend(pack(f'<{len(channel.values)}{kind}', *channel.values))
+                values = channel.values if isinstance(channel, WeightChannel) else channel.weights
+                bits = channel.bits if isinstance(channel, WeightChannel) else channel.weight_bits
+                kind = 'b' if bits == 8 else 'h'
+                payload.extend(pack(f'<{len(values)}{kind}', *values))
     return bytes(payload)

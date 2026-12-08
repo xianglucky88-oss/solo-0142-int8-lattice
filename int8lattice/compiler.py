@@ -1,4 +1,5 @@
-from .lowering import lower
+from .feature_params import FeatureQuantization
+from .lowering import lower, lower_feature
 from .node import Dense
 from .plan import Instruction, Plan
 from .qparams import Quantization
@@ -18,11 +19,35 @@ def compile_graph(graph, calibration, *, weight_bits=None):
         channels[key[0]][key[1]] = bits
     parameters = calibration.quantization
     required = {'input', *(name for name, _ in graph.active)}
-    if any(not isinstance(parameters.get(name), Quantization) for name in required):
+    if any(name not in parameters for name in required):
         raise ValueError('missing activation quantization parameters')
+    feature_nodes = calibration.feature_nodes
     instructions = []
     for name, operator in graph.active:
         sources = dependencies(operator)
-        kernel = lower(operator, tuple(parameters[source] for source in sources), parameters[name], tuple(channels[name]) if name in channels else 8)
+        source_params = tuple(parameters[source] for source in sources)
+        output_params = parameters[name]
+        width = graph.widths[name]
+        if name in feature_nodes:
+            if not isinstance(output_params, FeatureQuantization) or output_params.width != width:
+                raise ValueError('feature activation requires per-feature output parameters')
+            if any(not isinstance(item, FeatureQuantization) or item.width != graph.widths[source]
+                   for item, source in zip(source_params, sources)):
+                raise ValueError('feature activation requires per-feature source parameters')
+            kernel = lower_feature(operator, source_params, output_params,
+                                   tuple(channels[name]) if name in channels else 8)
+        else:
+            if isinstance(output_params, FeatureQuantization):
+                raise ValueError('per-feature parameters found for a per-tensor node')
+            if any(isinstance(item, FeatureQuantization) for item in source_params):
+                raise ValueError('per-tensor node cannot consume per-feature activation parameters')
+            if not isinstance(output_params, Quantization):
+                raise ValueError('missing activation quantization parameters')
+            kernel = lower(operator, source_params, output_params,
+                           tuple(channels[name]) if name in channels else 8)
         instructions.append(Instruction(name, sources, kernel))
-    return Plan(graph, parameters['input'], tuple(instructions))
+    input_params = parameters['input']
+    if 'input' in feature_nodes and (not isinstance(input_params, FeatureQuantization)
+                                     or input_params.width != graph.input_width):
+        raise ValueError('feature input requires per-feature input parameters')
+    return Plan(graph, input_params, tuple(instructions))

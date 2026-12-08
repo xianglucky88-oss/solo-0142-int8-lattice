@@ -59,3 +59,24 @@ print(len(selection.weight_payload()), selection.audit(cohorts))
 ```
 
 预算统计可达 Dense 指令的 INT8 和 INT16 权重码字节，激活仍使用 INT8，缩放和偏置单独核算。手动编译时 `weight_bits={("main", 0): 16}` 指定节点和输出通道。按分组误差及输出饱和率排序，`selected.passed` 表示各组是否同时达标。`audit` 在固定计划上复核新数据，不重新搜索布局。
+
+## 可选逐特征激活量化
+
+当各特征量级悬殊时，逐张量共用一组激活尺度会让弱信号失去分辨率。`calibrate` 的 `feature_nodes` 可为残差链（两路 Dense、Add、ReLU 及后继全连接）中的任意节点（含 `input`）选择逐特征 INT8 参数：每个特征独立校准、范围含零，恒零特征退化为 `scale=1, zero=0` 仍可推理。
+
+```python
+from int8lattice import calibrate, compile_graph, integer_manifest, predict, reference_predict
+from int8lattice.fixtures import weak_signal_graph, weak_signal_rows
+
+graph = weak_signal_graph()
+rows = weak_signal_rows()
+nodes = ['input', *(name for name, _ in graph.nodes)]
+calibration = calibrate(graph, rows, feature_nodes=nodes)
+plan = compile_graph(graph, calibration, weight_bits={('main', 1): 16})
+prediction = predict(plan, rows[0])
+print(integer_manifest(plan)['nodes'][0]['kernel']['mode'])      # per_feature
+print(prediction.trace['output'].values, prediction.saturation)  # 逐节点整数码与饱和计数
+assert reference_predict(plan, rows[0])['output'].values == prediction.output.values
+```
+
+逐特征 Dense 把偏置打包到每输出通道的锚点输入特征整数域，运行时将锚点项、各输入重标度项与偏置归一化到同一定点尺度精确求和，再以一次并列远离零舍入得到输出码（整个算子单次舍入）；Add 与 ReLU 同样只在整数域做一次舍入。已发布载荷只含整数码、Q0.31 乘子和移位，可在仅支持整数运算的设备上执行。`reference_predict` 是独立实现的精确整数参考，逐节点码与运行时一致；按编号对齐的结果不受输入顺序或切批影响（`predict_many`）。强特征干扰且输出未饱和时，弱信号通道的最大绝对误差显著小于逐张量模式；不指定 `feature_nodes` 时结果与原逐张量模式逐码相同。

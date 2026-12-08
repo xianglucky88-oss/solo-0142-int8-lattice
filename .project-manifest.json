@@ -8,14 +8,16 @@
       "paths": [
         "int8lattice/finite.py",
         "int8lattice/qparams.py",
+        "int8lattice/feature_params.py",
         "int8lattice/tensor.py"
       ]
     },
     {
       "id": "calibration",
-      "responsibility": "收集范围、量化每个权重通道及偏置打包",
+      "responsibility": "收集范围、逐特征范围、量化每个权重通道及偏置打包",
       "paths": [
         "int8lattice/ranges.py",
+        "int8lattice/feature_ranges.py",
         "int8lattice/calibration.py",
         "int8lattice/weights.py",
         "int8lattice/bias.py"
@@ -42,35 +44,39 @@
         "int8lattice/graph.py",
         "int8lattice/lowering.py",
         "int8lattice/packed.py",
+        "int8lattice/feature_packed.py",
         "int8lattice/plan.py",
         "int8lattice/compiler.py"
       ]
     },
     {
       "id": "operators",
-      "responsibility": "整数 Dense、Add 和 ReLU 分派",
+      "responsibility": "整数 Dense、Add 和 ReLU 分派（含逐特征内核）",
       "paths": [
         "int8lattice/dense.py",
         "int8lattice/add.py",
         "int8lattice/relu.py",
+        "int8lattice/feature_kernel.py",
         "int8lattice/kernel.py"
       ]
     },
     {
       "id": "runtime",
-      "responsibility": "公开入口与推理轨迹",
+      "responsibility": "公开入口、推理轨迹与整数部署载荷",
       "paths": [
         "int8lattice/__init__.py",
         "int8lattice/executor.py",
-        "int8lattice/result.py"
+        "int8lattice/result.py",
+        "int8lattice/deployment.py"
       ]
     },
     {
       "id": "reference",
-      "responsibility": "浮点路径、比较与误差统计",
+      "responsibility": "浮点路径、独立精确整数参考、比较与误差统计",
       "paths": [
         "int8lattice/float_ops.py",
         "int8lattice/reference.py",
+        "int8lattice/int_reference.py",
         "int8lattice/error_report.py",
         "int8lattice/comparison.py",
         "int8lattice/fixtures.py"
@@ -261,6 +267,44 @@
       "success": "超限返回清晰错误，无部分选择",
       "failure": "重名数据群拒绝",
       "verification": "python3 -B -m scripts.verify search"
+    },
+    {
+      "id": "feature",
+      "name": "可选逐特征激活量化与整数部署",
+      "entry": "calibrate",
+      "module_ids": [
+        "tensor",
+        "calibration",
+        "graph",
+        "operators",
+        "runtime",
+        "reference"
+      ],
+      "steps": [
+        "以 feature_nodes 逐特征校准并编译残差链",
+        "核对独立整数参考、切批不变性、部署清单与弱信号误差"
+      ],
+      "success": "弱信号可区分且最大绝对误差小于逐张量模式，输出无饱和",
+      "failure": "逐特征与逐张量节点混用在编译前拒绝",
+      "verification": "python3 -B -m scripts.verify feature"
+    },
+    {
+      "id": "zero_feature",
+      "name": "恒零特征的逐特征推理",
+      "entry": "compile_graph",
+      "module_ids": [
+        "tensor",
+        "calibration",
+        "operators",
+        "reference"
+      ],
+      "steps": [
+        "对含恒零特征的图逐特征校准并推理",
+        "恒零特征尺度归一为 1 且零点为 0，整数参考逐节点一致"
+      ],
+      "success": "恒零特征不阻断推理且码值可复现",
+      "failure": "非有限或宽度不符的输入拒绝",
+      "verification": "python3 -B -m scripts.verify zero_feature"
     }
   ],
   "complexity": {
@@ -274,7 +318,9 @@
       "混合精度实际整数降级",
       "按数据群做精度排序",
       "部署计划固定后复核",
-      "搜索规模与数据群去重"
+      "搜索规模与数据群去重",
+      "逐特征激活校准与整数 lowering",
+      "独立精确整数参考与整数部署清单"
     ]
   }
 }

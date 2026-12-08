@@ -47,6 +47,14 @@
     {
       "workflow_id": "search",
       "command": "python3 -B -m scripts.verify search"
+    },
+    {
+      "workflow_id": "feature",
+      "command": "python3 -B -m scripts.verify feature"
+    },
+    {
+      "workflow_id": "zero_feature",
+      "command": "python3 -B -m scripts.verify zero_feature"
     }
   ]
 }
