@@ -156,9 +156,37 @@ def search_limit():
     return {'unbounded_search_rejected': True, 'duplicate_cohort_rejected': True}
 
 
+def bounded_schedule():
+    from int8lattice import BudgetExceeded, compile_bounded, run_bounded
+    from int8lattice.bounded import live_byte_peak
+
+    graph, rows, ordinary = ready()
+    calibration = calibrate(graph, rows)
+    plan = compile_bounded(graph, calibration, activation_byte_budget=6, operator_budget=4)
+    assert plan.workspace_peak_bytes <= 6 and plan.execution_count == 4
+    assert plan.audit().workspace_within_budget and plan.audit().events_match_steps
+    assert live_byte_peak(plan.events) == plan.workspace_peak_bytes
+    for sample in rows:
+        bounded = run_bounded(plan, sample)
+        assert bounded.output == predict(ordinary, sample).output
+        assert bounded.observed_peak_bytes == plan.workspace_peak_bytes
+        assert bounded.execution_count == plan.execution_count
+    with TestCase().assertRaises(BudgetExceeded):
+        compile_bounded(graph, calibration, activation_byte_budget=6, operator_budget=3)
+    with TestCase().assertRaises(BudgetExceeded):
+        compile_bounded(graph, calibration, activation_byte_budget=1, operator_budget=4)
+    return {
+        'workspace_peak_bytes': plan.workspace_peak_bytes,
+        'arena_bytes': plan.arena_bytes,
+        'execution_count': plan.execution_count,
+        'operator_executions': plan.operator_executions,
+        'rejected_infeasible_pairs': 2,
+    }
+
+
 WORKFLOWS = {'calibrate': calibration, 'compile': compile_plan, 'execute': execute, 'compare': comparison, 'saturate': saturate}
 WORKFLOWS.update(budget=deployment_budget, lowering=precision_lowering, ranking=cohort_ranking,
-                 drift=frozen_drift, search=search_limit)
+                 drift=frozen_drift, search=search_limit, bounded=bounded_schedule)
 
 
 def verification_report(workflow):

@@ -77,6 +77,14 @@
       ]
     },
     {
+      "id": "bounded",
+      "responsibility": "无样本有界编译、激活字节与算子执行预算、可独立核对的工作区计划",
+      "paths": [
+        "int8lattice/bounded.py",
+        "int8lattice/bounded_run.py"
+      ]
+    },
+    {
       "id": "precision",
       "responsibility": "逐通道混合精度、实际字节预算与 cohort 门槛",
       "paths": [
@@ -261,6 +269,24 @@
       "success": "超限返回清晰错误，无部分选择",
       "failure": "重名数据群拒绝",
       "verification": "python3 -B -m scripts.verify search"
+    },
+    {
+      "id": "bounded",
+      "name": "无样本有界编译与双预算调度",
+      "entry": "compile_bounded",
+      "module_ids": [
+        "bounded",
+        "graph",
+        "operators",
+        "runtime"
+      ],
+      "steps": [
+        "在不接收样本时精确搜索满足激活字节与算子执行预算的调度",
+        "可行则返回可独立核对的可执行计划，否则编译期明确拒绝"
+      ],
+      "success": "公开的工作区峰值与执行次数可独立核对且不超预算，输出与原推理一致",
+      "failure": "无满足两项上限的执行方式时抛出 BudgetExceeded",
+      "verification": "python3 -B -m scripts.verify bounded"
     }
   ],
   "complexity": {
@@ -274,7 +300,8 @@
       "混合精度实际整数降级",
       "按数据群做精度排序",
       "部署计划固定后复核",
-      "搜索规模与数据群去重"
+      "搜索规模与数据群去重",
+      "无样本有界编译与双预算调度"
     ]
   }
 }

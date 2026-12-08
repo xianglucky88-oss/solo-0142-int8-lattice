@@ -47,6 +47,10 @@
     {
       "workflow_id": "search",
       "command": "python3 -B -m scripts.verify search"
+    },
+    {
+      "workflow_id": "bounded",
+      "command": "python3 -B -m scripts.verify bounded"
     }
   ]
 }

@@ -59,3 +59,25 @@ print(len(selection.weight_payload()), selection.audit(cohorts))
 ```
 
 预算统计可达 Dense 指令的 INT8 和 INT16 权重码字节，激活仍使用 INT8，缩放和偏置单独核算。手动编译时 `weight_bits={("main", 0): 16}` 指定节点和输出通道。按分组误差及输出饱和率排序，`selected.passed` 表示各组是否同时达标。`audit` 在固定计划上复核新数据，不重新搜索布局。
+
+### 无样本有界编译
+
+设备在没有样本时即可取得可复用的有界计划，或在编译期间被明确拒绝；激活按整数码以每码一字节核算，权重、尺度和单元素标量免计。
+
+```python
+from int8lattice import BudgetExceeded, compile_bounded, run_bounded
+from int8lattice.fixtures import representative_rows, residual_graph
+
+graph = residual_graph()
+calibration = calibrate(graph, representative_rows())
+try:
+    plan = compile_bounded(graph, calibration, activation_byte_budget=6, operator_budget=4)
+except BudgetExceeded:
+    raise  # 没有满足两项上限的执行方式：编译期明确拒绝
+print(plan.workspace_peak_bytes, plan.execution_count, plan.operator_executions)
+print(plan.audit())  # 仅重放公开工作区事件即可独立核对
+prediction = run_bounded(plan, (0.5, -0.3))
+print(prediction.output.values, prediction.observed_peak_bytes, prediction.execution_count)
+```
+
+`compile_bounded` 对至多十二个可达算子做精确的状态空间搜索，必要时以重算（同一算子多次执行、分别计费）换取更低的激活峰值；找不到同时落在两个预算内的执行方式时抛出 `BudgetExceeded`。`run_bounded` 的整数输出码和量化参数与原 `predict` 推理完全一致。`python3 -B -m scripts.verify bounded` 可独立重放该工作流。
