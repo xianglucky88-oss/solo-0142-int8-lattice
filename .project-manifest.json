@@ -1,0 +1,181 @@
+{
+  "name": "INT8 Lattice",
+  "project_shape": "library",
+  "modules": [
+    {
+      "id": "tensor",
+      "responsibility": "张量契约、量化参数及有限浮点输入",
+      "paths": [
+        "int8lattice/finite.py",
+        "int8lattice/qparams.py",
+        "int8lattice/tensor.py"
+      ]
+    },
+    {
+      "id": "calibration",
+      "responsibility": "收集范围、量化每个权重通道及偏置打包",
+      "paths": [
+        "int8lattice/ranges.py",
+        "int8lattice/calibration.py",
+        "int8lattice/weights.py",
+        "int8lattice/bias.py"
+      ]
+    },
+    {
+      "id": "arithmetic",
+      "responsibility": "整数边界、舍入、饱和及累加",
+      "paths": [
+        "int8lattice/arithmetic.py",
+        "int8lattice/rounding.py",
+        "int8lattice/saturation.py",
+        "int8lattice/accumulators.py",
+        "int8lattice/requant.py"
+      ]
+    },
+    {
+      "id": "graph",
+      "responsibility": "图节点、依赖、尺寸和指令编译",
+      "paths": [
+        "int8lattice/node.py",
+        "int8lattice/topology.py",
+        "int8lattice/shapes.py",
+        "int8lattice/graph.py",
+        "int8lattice/lowering.py",
+        "int8lattice/packed.py",
+        "int8lattice/plan.py",
+        "int8lattice/compiler.py"
+      ]
+    },
+    {
+      "id": "operators",
+      "responsibility": "整数 Dense、Add 和 ReLU 分派",
+      "paths": [
+        "int8lattice/dense.py",
+        "int8lattice/add.py",
+        "int8lattice/relu.py",
+        "int8lattice/kernel.py"
+      ]
+    },
+    {
+      "id": "runtime",
+      "responsibility": "公开入口与推理轨迹",
+      "paths": [
+        "int8lattice/__init__.py",
+        "int8lattice/executor.py",
+        "int8lattice/result.py"
+      ]
+    },
+    {
+      "id": "reference",
+      "responsibility": "浮点路径、比较与误差统计",
+      "paths": [
+        "int8lattice/float_ops.py",
+        "int8lattice/reference.py",
+        "int8lattice/error_report.py",
+        "int8lattice/comparison.py",
+        "int8lattice/fixtures.py"
+      ]
+    }
+  ],
+  "workflows": [
+    {
+      "id": "calibrate",
+      "name": "激活范围与逐通道权重量化",
+      "entry": "calibrate",
+      "module_ids": [
+        "tensor",
+        "calibration",
+        "arithmetic",
+        "runtime"
+      ],
+      "steps": [
+        "通过 calibrate 提交对应输入",
+        "校准记录包含零的范围并可重现量化参数"
+      ],
+      "success": "校准记录包含零的范围并可重现量化参数",
+      "failure": "非有限样本拒绝进入范围统计",
+      "verification": "python3 -B -m scripts.verify calibrate"
+    },
+    {
+      "id": "compile",
+      "name": "拓扑与量化参数契约",
+      "entry": "compile_graph",
+      "module_ids": [
+        "graph",
+        "calibration",
+        "tensor",
+        "runtime"
+      ],
+      "steps": [
+        "通过 compile_graph 提交对应输入",
+        "按有向图检查形状并打包权重及偏置"
+      ],
+      "success": "按有向图检查形状并打包权重及偏置",
+      "failure": "错维或缺少范围的分支在运行前拒绝",
+      "verification": "python3 -B -m scripts.verify compile"
+    },
+    {
+      "id": "execute",
+      "name": "整数累加与定点重标度",
+      "entry": "predict",
+      "module_ids": [
+        "operators",
+        "arithmetic",
+        "graph",
+        "runtime"
+      ],
+      "steps": [
+        "通过 predict 提交对应输入",
+        "Dense、Add 和 ReLU 在整数域按尺度串联"
+      ],
+      "success": "Dense、Add 和 ReLU 在整数域按尺度串联",
+      "failure": "不兼容的输入张量在进入算子前拒绝",
+      "verification": "python3 -B -m scripts.verify execute"
+    },
+    {
+      "id": "compare",
+      "name": "浮点对照与逐节点误差",
+      "entry": "compare",
+      "module_ids": [
+        "reference",
+        "operators",
+        "tensor",
+        "runtime"
+      ],
+      "steps": [
+        "通过 compare 提交对应输入",
+        "量化输出可与同一网络浮点输出逐节点比较"
+      ],
+      "success": "量化输出可与同一网络浮点输出逐节点比较",
+      "failure": "空评估集明确拒绝",
+      "verification": "python3 -B -m scripts.verify compare"
+    },
+    {
+      "id": "saturate",
+      "name": "定点边界与饱和归因",
+      "entry": "predict",
+      "module_ids": [
+        "arithmetic",
+        "operators",
+        "runtime",
+        "reference"
+      ],
+      "steps": [
+        "通过 predict 提交对应输入",
+        "饱和计数随推理结果返回"
+      ],
+      "success": "饱和计数随推理结果返回",
+      "failure": "并列正负舍入和超范围值使用明示规则",
+      "verification": "python3 -B -m scripts.verify saturate"
+    }
+  ],
+  "complexity": {
+    "mechanisms": [
+      "激活范围与逐通道权重量化",
+      "拓扑与量化参数契约",
+      "整数累加与定点重标度",
+      "浮点对照与逐节点误差",
+      "定点边界与饱和归因"
+    ]
+  }
+}

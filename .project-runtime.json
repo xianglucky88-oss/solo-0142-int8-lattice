@@ -1,0 +1,32 @@
+{
+  "language": "Python 3.11.2",
+  "platform": "Linux",
+  "project_shape": "library",
+  "source_extensions": [
+    ".py"
+  ],
+  "testing": "deferred",
+  "build_command": "python3 -m compileall -q int8lattice scripts",
+  "workflow_checks": [
+    {
+      "workflow_id": "calibrate",
+      "command": "python3 -B -m scripts.verify calibrate"
+    },
+    {
+      "workflow_id": "compile",
+      "command": "python3 -B -m scripts.verify compile"
+    },
+    {
+      "workflow_id": "execute",
+      "command": "python3 -B -m scripts.verify execute"
+    },
+    {
+      "workflow_id": "compare",
+      "command": "python3 -B -m scripts.verify compare"
+    },
+    {
+      "workflow_id": "saturate",
+      "command": "python3 -B -m scripts.verify saturate"
+    }
+  ]
+}
