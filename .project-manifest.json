@@ -84,6 +84,19 @@
         "int8lattice/cohorts.py",
         "int8lattice/precision_search.py"
       ]
+    },
+    {
+      "id": "distributed",
+      "responsibility": "同一编译版本多设备分片执行、批次确认与释放、设备退出后同版替换续跑、按输入编号查询已确认结果并与单设备逐值一致",
+      "paths": [
+        "int8lattice/distributed.py",
+        "int8lattice/cluster.py",
+        "int8lattice/device.py",
+        "int8lattice/sharding.py",
+        "int8lattice/batch.py",
+        "int8lattice/serving.py",
+        "tests/test_distributed.py"
+      ]
     }
   ],
   "workflows": [
@@ -261,6 +274,27 @@
       "success": "超限返回清晰错误，无部分选择",
       "failure": "重名数据群拒绝",
       "verification": "python3 -B -m scripts.verify search"
+    },
+    {
+      "id": "distributed",
+      "name": "同一版本多设备分片执行与故障替换续跑",
+      "entry": "DistributedCluster.submit_batch / process_batch / result",
+      "module_ids": [
+        "distributed",
+        "runtime",
+        "graph",
+        "operators",
+        "arithmetic"
+      ],
+      "steps": [
+        "把同一编译版本按节点切分为分片，各设备只持有自己的算子与参数",
+        "批次确认接收后采集端释放输入，控制面保留归一化码并按输入编号交付",
+        "处理中设备退出后接入同版替换设备，原批续跑未出结果的输入",
+        "按输入编号查询已确认结果，整数输出与各节点饱和计数与单设备完全一致"
+      ],
+      "success": "故障替换后整批完成且每条输入与同版本单设备执行逐值一致",
+      "failure": "跨版本设备拒绝接入；未完成输入不可查询为已确认结果",
+      "verification": "python3 -B -m scripts.verify distributed"
     }
   ],
   "complexity": {
@@ -274,7 +308,9 @@
       "混合精度实际整数降级",
       "按数据群做精度排序",
       "部署计划固定后复核",
-      "搜索规模与数据群去重"
+      "搜索规模与数据群去重",
+      "同版本内容指纹与节点分片",
+      "批次确认释放与设备故障替换续跑"
     ]
   }
 }

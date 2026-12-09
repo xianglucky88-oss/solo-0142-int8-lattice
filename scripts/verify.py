@@ -156,9 +156,147 @@ def search_limit():
     return {'unbounded_search_rejected': True, 'duplicate_cohort_rejected': True}
 
 
+def distributed_fleet():
+    """同一个编译版本分片到多台设备：确认接收、故障退出、同版替换续跑、逐值一致。"""
+    import gc
+    from int8lattice.distributed import (
+        Device,
+        DistributedCluster,
+        InputCollector,
+        ResultNotReady,
+        VersionMismatch,
+        WireTransport,
+        auto_partition,
+        build_partition,
+        deploy,
+        predict_distributed,
+        shard_from_nodes,
+    )
+
+    graph, rows, plan = ready()
+    # 覆盖常规样本与强饱和样本，使 input/main/... 各节点都可能产生饱和计数。
+    cases = tuple(rows) + ((20.0, -20.0), (120.0, -90.0), (-128.0, 127.0), (0.5, -0.3))
+    input_ids = tuple(100 + index for index in range(len(cases)))
+    expected = [predict(plan, sample) for sample in cases]
+
+    assignment = {'main': 'device-a', 'gate': 'device-a',
+                  'skip': 'device-b', 'output': 'device-b'}
+    partition = build_partition(plan, assignment)
+    assert partition.shard_ids == ('device-a', 'device-b')
+    device_a = Device(partition.shard('device-a'))
+    device_b = Device(partition.shard('device-b'))
+
+    # 每台设备运行时只持有自己承担的算子和参数，且内核与单设备版本是同一对象。
+    plan_instructions = {step.name: step for step in plan.instructions}
+    assert device_a.nodes == ('main', 'gate')
+    assert device_b.nodes == ('skip', 'output')
+    assert device_a.shard.instruction('main').kernel is plan_instructions['main'].kernel
+    assert device_b.shard.instruction('output').kernel is plan_instructions['output'].kernel
+    assert not hasattr(device_a, 'plan') and not hasattr(device_b, 'plan')
+    assert shard_from_nodes(plan, ('main',), 'solo').nodes == ('main',)
+
+    cluster = DistributedCluster(plan, partition, devices=(device_a, device_b))
+    version_id = cluster.version.id
+    assert cluster.version.fingerprint == build_partition(plan, assignment).version.fingerprint
+
+    # 采集端确认接收整批后释放自己的输入副本；控制面保留归一化整数码。
+    collector = InputCollector(cluster, name='field-collector')
+    batch_rows = [tuple(sample) for sample in cases]
+    receipt = collector.submit('dist-batch-1', batch_rows, input_ids=input_ids)
+    assert receipt.count == len(cases) and receipt.input_ids == input_ids
+    del batch_rows
+    gc.collect()
+    assert collector.released_inputs == len(cases)
+    assert len(cluster.batch('dist-batch-1')) == len(cases)
+
+    # 处理到编号 103（第 4 条）时，device-b 在 skip 节点上退出。
+    crashed_id = input_ids[3]
+    device_b.crash_on(input_id=crashed_id, node='skip')
+    first = cluster.process_batch('dist-batch-1')
+    assert first.halted and first.completed == 3, first.as_dict()
+    assert first.pending_ids[0] == crashed_id
+    for index in range(3):
+        got = cluster.result('dist-batch-1', input_ids[index])
+        assert got.output.values == expected[index].output.values
+        assert dict(got.saturation) == dict(expected[index].saturation)
+    with TestCase().assertRaises(ResultNotReady):
+        cluster.result('dist-batch-1', crashed_id)
+
+    # 旧设备已退出且尚无替换：续跑仍停在同一分片，已确认结果不丢。
+    still_down = cluster.process_batch('dist-batch-1')
+    assert still_down.halted and still_down.completed == 3
+
+    # 同版替换设备接入（同一内容指纹、同一分片编号），原批继续交付未完成输入。
+    replacement = Device(partition.shard('device-b'), device_id='device-b-replacement')
+    assert replacement.version_fingerprint == cluster.version.fingerprint
+    previous = cluster.replace_device(replacement, old=device_b)
+    assert previous is device_b and not device_b.alive and replacement.alive
+    second = cluster.process_batch('dist-batch-1')
+    assert not second.halted and second.completed == len(cases), second.as_dict()
+
+    # 每条完成输入的整数输出与各节点实际饱和计数与单设备完全一致。
+    observed = []
+    for index, (input_id, oracle) in enumerate(zip(input_ids, expected, strict=True)):
+        got = cluster.result('dist-batch-1', input_id)
+        assert got.output.values == oracle.output.values, (input_id, got.output.values, oracle.output.values)
+        assert dict(got.saturation) == dict(oracle.saturation), (input_id, dict(got.saturation), dict(oracle.saturation))
+        assert dict(got.trace) == dict(oracle.trace)
+        observed.append({'input_id': input_id,
+                         'integer_output': list(got.output.values),
+                         'saturation_per_node': dict(got.saturation)})
+    # 崩溃那条输入确实由替换设备重新交付了 skip 与 output。
+    assert any(call == (crashed_id, 'skip') for call in replacement.call_log)
+    assert any(call == (crashed_id, 'output') for call in replacement.call_log)
+
+    # 不同版本的设备不得接入同一集群。
+    other_plan = compile_graph(graph, calibrate(graph, ((0.0, 0.0), (1.0, 1.0))))
+    wrong = Device(build_partition(other_plan, assignment).shard('device-b'))
+    with TestCase().assertRaises(VersionMismatch):
+        cluster.register(wrong)
+
+    # 无损序列化边界 + 自动三分片分区，结果同样逐值一致。
+    wire_cluster = deploy(plan, device_count=3, transport=WireTransport())
+    assert len(wire_cluster.partition.shards) == 3
+    wire_ids = tuple(range(700, 700 + len(cases)))
+    wire_cluster.submit_batch('dist-wire', cases, input_ids=wire_ids)
+    wire_progress = wire_cluster.process_batch('dist-wire')
+    assert not wire_progress.halted, wire_progress.as_dict()
+    for index, input_id in enumerate(wire_ids):
+        got = wire_cluster.result('dist-wire', input_id)
+        assert got.output.values == expected[index].output.values
+        assert dict(got.saturation) == dict(expected[index].saturation)
+
+    # 单函数入口在显式两设备分区上的快乐路径。
+    one_shot = predict_distributed(plan, cases[:4], assignment=assignment)
+    assert [item.output.values for item in one_shot] == [expected[i].output.values for i in range(4)]
+
+    # 分区契约拒绝错覆盖/未知节点。
+    with TestCase().assertRaises(ValueError):
+        build_partition(plan, {'main': 'a', 'gate': 'a'})
+    with TestCase().assertRaises(ValueError):
+        auto_partition(plan, device_count=99)
+
+    return {
+        'version_id': version_id,
+        'partition': {shard.id: list(shard.nodes) for shard in partition.shards},
+        'devices_hold_only_their_nodes': True,
+        'batch_id': receipt.batch_id,
+        'inputs_accepted': len(cases),
+        'collector_released_after_ack': collector.released_inputs == len(cases),
+        'completed_before_device_exit': first.completed,
+        'crashed_input_id': crashed_id,
+        'replacement_device': replacement.device_id,
+        'completed_after_recovery': second.completed,
+        'inputs_exactly_match_single_device': len(observed),
+        'wrong_version_rejected': True,
+        'wire_boundary_and_auto_partition_match': True,
+        'per_input': observed,
+    }
+
+
 WORKFLOWS = {'calibrate': calibration, 'compile': compile_plan, 'execute': execute, 'compare': comparison, 'saturate': saturate}
 WORKFLOWS.update(budget=deployment_budget, lowering=precision_lowering, ranking=cohort_ranking,
-                 drift=frozen_drift, search=search_limit)
+                 drift=frozen_drift, search=search_limit, distributed=distributed_fleet)
 
 
 def verification_report(workflow):

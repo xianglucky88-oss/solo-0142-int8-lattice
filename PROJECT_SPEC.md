@@ -51,3 +51,12 @@
 - `select_precision` 执行按数据群做精度排序。在预算内优先选全群通过的布局。边界为单群退化会改变排序。
 - `SelectedPrecision.audit` 执行部署计划固定后复核。输出阶跃变化而版型和权重载荷保持一致。边界为漂移可使原布局越过门槛。
 - `select_precision` 执行搜索规模与数据群去重。超限返回清晰错误，无部分选择。边界为重名数据群拒绝。
+
+## 同一版本多设备分片执行与故障替换
+
+- 同一份编译结果（内容指纹标识的版本）可交给多台设备共同执行；按节点把 `Plan.instructions` 切成互不相交的分片，每台设备运行时只持有自己承担的指令与打包算子参数，内核对象与单设备编译结果相同，不重新 lowering。
+- 新入口 `int8lattice.distributed.DistributedCluster` 接收整份版本做控制面路由；`build_partition`/`partition_from_groups`/`auto_partition` 负责分区，`Device` 持有单个 `Shard`。
+- 批次经 `submit_batch` 确认接收：全部输入在进入算子前按 `predict` 同一规则量化与校验，失败在确认前拒绝且不建批；回执后采集端释放原始输入，控制面保留归一化整数码。结果按 `(批次号, 输入编号)` 查询，编号可为调用方 ID 或提交序号。
+- 设备处理中退出时，当前输入尝试作废并回到待交付，批次驱动停止；接入同版本指纹、同分片编号的替换设备后再次驱动，原批继续交付尚未出结果的输入。已确认结果持久保留、可按编号查询，已完成输入不重复执行。跨版本设备拒绝接入。
+- 对每条完成输入，`DistributedCluster` 提交与 `predict` 同构的 `Prediction`：整数输出 `output.values` 与逐节点（含 `input`）实际饱和计数必须与同一版本单设备执行完全一致；重试只重算未提交的尝试，不产生重复计数。
+- 验证：`python3 -B -m scripts.verify distributed`；行为测试：`python3 -B -m unittest discover -s tests`。
